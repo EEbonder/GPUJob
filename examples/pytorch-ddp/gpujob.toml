@@ -1,0 +1,7 @@
+name = "tiny-ddp"
+env = "torch"
+timeout = 90
+
+[scripts."train.py"]
+launcher = "torchrun"
+

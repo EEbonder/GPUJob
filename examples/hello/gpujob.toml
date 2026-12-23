@@ -1,0 +1,7 @@
+# Run from this folder with: gpujob run --on worker:cpu --wait
+name = "hello"
+default = "hello"
+
+[tasks.hello]
+command = ["python", "hello.py"]
+

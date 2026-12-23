@@ -1,0 +1,5 @@
+name = "shared"
+[resources]
+DATA_ROOT = "samples"
+MODEL_ROOT = "weights"
+
