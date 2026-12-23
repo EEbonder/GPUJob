@@ -1,36 +1,21 @@
-# Changelog
+# GPUJob 中文版本记录
 
-## 5.3.0rc3
+按新到旧排列。`rc` 表示候选版。下表列出仓库已有的版本标签，便于定位对应源码。每行只记录相对上一版的主要变化。
 
-- Skip an inaccessible optional source-system probe in ordinary mode. Report the unavailable comparison. Keep strict mode and target ownership checks in force.
+| 程序版本 | Git 标签 | 提交 | 主要变化 |
+| --- | --- | --- | --- |
+| **5.3.0rc3** | `v5.3.0-rc.3` | `2daff03` | 修复沙箱无法核实本机系统 Python 属主时，远端任务被误拦的问题。普通模式提示源端信息不足，严格模式和目标端检查继续生效。 |
+| 5.3.0rc2 | `v5.3.0-rc.2` | `115da57` | 修复沙箱提交、宿主机回收时对同一目录的挂载误判。仍核对磁盘身份和卷内路径，分别报告程序退出和回传故障。 |
+| 5.3.0rc1 | `v5.3.0-rc.1` | `69ce8c3` | 增加目标环境发现、按名称或路径选择、交互菜单和项目或入口记忆。支持严格依赖检查、排队后复核、分流日志及程序退出码传递。 |
+| 5.2.0rc1 | `v5.2.0-rc.1` | `0eebd9f` | 统一安装根和命令入口。本机原地运行，远端产物校验后直接回原项目。增加历史编号查询、节点卡池和检查点回执。 |
+| 5.1.0rc1 | `v5.1.0-rc.1` | `e81a694` | 简化 SSH 节点接入，增加公共资源按文件复用、传输预算、环境映射和私有缓存。支持纯 Python venv 迁移、离线 wheel 重建、实验性容器后端和可选 Skill。 |
+| 5.0.0rc2 | `v5.0.0-rc.2` | `77aef7d` | 仓库初始基线。支持 SSH 调度、单机多卡、脚本与命令行入口、版本化资源、校验回传和安全清理。 |
 
-## 5.3.0rc2
+## 从 5.2 升到 5.3
 
-- Recognize a submission made inside a same-path sandbox bind during collection by the host. Require the same volume and filesystem subpath. Surface retained delivery errors separately from program exits.
+- `gpujob env list` 仍列出旧有映射。加节点名可查目标端环境，例如 `gpujob env list worker`。
+- `auto` 优先复用已有环境。`env sync` 默认只预览，确认准备方式和预算后加 `--apply`。在作业内准备环境还需显式选择方式并加 `--allow-prepare`。
+- `run --wait` 会传递程序的非零退出码。依赖旧退出码的自动化脚本需要检查失败处理逻辑。
+- 升级和回退前先排空队列、核实回传。更新控制端后逐台更新执行器，再恢复提交。
 
-## 5.3.0rc1
-
-- Resolve node-local Python by name, explicit alias or absolute path. Add scoped choices, read-only plans, structured ambiguity and terminal selection.
-- Prefer reuse. Preparation needs an explicit mode and consent. Existing `env sync` scripts that build must now include `--apply`. Review old profiles with pack, rebuild or docker before submitting.
-- Recheck identity before execution. Report dependency drift, add opt-in strict checks, split process streams and preserve the program exit status with `run --wait`. No automatic retries of business programs.
-- Update each worker before resuming submissions. Drain the queue before either upgrade or rollback. See [upgrade notes](docs/upgrade.md).
-
-## 5.2.0rc1
-
-- Source installs use one configurable root and one replaceable app. The installer checks active processes and preserves one rollback copy.
-- Native local jobs run in place. Remote delivery verifies declared files directly in the originating project without overwriting different content. Job metadata no longer owns completed outputs.
-- Added namespaced historical queries, per-node GPU pools and verified live markers and checkpoint acknowledgements.
-
-## 5.1.0rc1
-
-- A clean user can discover SSH aliases, register the first server and start a CPU job without editing configuration. The original node and project commands remain available.
-- Directory mappings use file-level SHA-256 decisions. Direct files stay in place. Changed and missing files get private copies. The application can consume a path table or use supported path parameters.
-- Plans report interpreter origin, target ABI, preparation, cached code, transfer estimates, budgets and reservations. The queue prepares an environment before committing GPU reservations.
-- Added isolated pure-Python venv transfer, offline target-native venv rebuilds, explicit mappings, private cache management and an experimental rootless Docker adapter.
-- Local wheel and source installation, lifecycle scripts, a standalone optional Skill, synthetic scale tests and recovery regressions are included.
-
-This is a release candidate. Direct Conda binary relocation, arbitrary private package servers, general environment conversion and transparent remapping of arbitrary programs are outside the verified matrix. See [the guide](docs/guide.zh-CN.md).
-
-## 5.0.0rc2
-
-Initial import of the validated single-node SSH scheduler, script and argv launch, versioned resources, verified return receipts and protected cleanup. Historical V4 conversion remains a separate offline tool.
+[环境管理与排错](docs/environments.zh-CN.md) · [升级、回退与卸载](docs/upgrade.md) · [版本维护流程](docs/release.md)

@@ -1,5 +1,23 @@
-# Publication checklist
+# 版本维护与发布检查
 
-This tree is a release candidate. No license grant is asserted by the packaging step. Suggested license for maintainer review is Apache-2.0. Confirm ownership and any third-party notices, then add the chosen LICENSE and attribution before distributing publicly.
+各版本的主要变化见[中文版本记录](../CHANGELOG.md)。用户升级和回退见[操作说明](upgrade.md)。
 
-Publish from an explicit source allowlist. Include only the installer, Python source, synthetic tests, examples, documents, optional Skill and migration utility. Never package a live home directory, node settings, SSH material, identity proofs, private manifests, scheduler state, data, weights, result archives, Codex transcripts or operational reports. Verify the unpacked archive on Linux and repeat the two-node quick start. Do not publish a release containing real host identifiers.
+## 分支与标签
+
+- 从最新 `main` 建立短期开发分支，例如 `feature/5.3-native-env`。开发、测试和问题修复在分支完成。
+- 验收通过后合入 `main`。没有分叉时优先快进，出现分叉时先核对差异并保留双方历史。按仓库保护规则提交审查。避免强推和改写已推送的提交。
+- 程序版本使用 `5.3.0rc3` 这样的格式，对应附注标签 `v5.3.0-rc.3`。标签指向通过验收的原始提交。后续文字修订单独提交，不移动标签。新的程序修复递增候选编号并重新验收。
+- 只有明确决定正式发布后，才使用 `5.3.0` 和 `v5.3.0` 这样的正式版本号和标签。
+
+## 每次更新
+
+1. 核对包版本、CLI 版本、构建脚本、README、安装说明及 Skill 中的命令。记录相对上一版的用户可见变化、兼容性影响和升级要求。
+2. 在干净工作树运行 `python3.11 -B -m unittest discover -s tests`。用隔离安装验证双机最小示例、回传、清理和回退，记录未验证项。需要实际 GPU 的测试单独核实授权和设备空闲状态。
+3. 从拟打标签的提交构建发行包。检查解压后的源码、安装器、离线 wheel、示例、文档、可选 Skill 和迁移工具。核对 SHA-256，确认包和标签对应同一份程序。
+4. 检查待推送的每个提交、文件名、文件内容、提交者及标签信息。排除实际主机标识、个人路径、配置、凭据、运行目录、数据库、模型、数据集、回收成果、私有日志及验收报告。
+5. 核实远端仓库与可见性，显式推送开发分支、主分支和本次标签。比较远端分支和标签指向，确认原有历史仍然可达。
+6. 在 `CHANGELOG.md` 顶部新增一行，填写程序版本、Git 标签、短提交号和中文摘要。若包含破坏性变化，补充旧命令的替代用法。
+
+## 公开发布前
+
+构建发行包不会自动授予开源许可。公开分发前需核实代码归属、第三方许可及署名要求，再由维护者确认许可证并加入 LICENSE 和必要声明。可考虑 Apache-2.0。
