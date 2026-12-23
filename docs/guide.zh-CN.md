@@ -1,4 +1,21 @@
-# GPUJob 5.1.0rc1 使用手册
+# GPUJob 5.2.0rc1 使用手册
+
+## 结果由项目管理
+
+- 安装默认 `~/.local/share/gpujob`，可显式指定 `--root`。用户 PATH 入口指向 `bin/gpujob`。程序在 app，配置在 config，运行日志在 logs，队列、锁、代码缓存、回执和暂存分别位于 runtime 的子目录。不要把科研项目或要保留的输出放在安装根内。清理工具前需排空活跃及保留任务。
+- 指定本机执行普通进程时，原项目是实际工作目录，保留 cwd 约定和显式输入路径，排队时会检查源文件变化。原脚本仍然能写入或覆盖用户文件。请给并行与重复实验不同输出名。显式容器任务按容器隔离。跨节点 auto 可能为远端预留输入快照。
+- 远端任务在隔离工作区写入，回传到主机项目原路径。先比对清单和 SHA-256，目标卷暂存验证后逐文件无覆盖发布。若重试，内容相同的文件复用。并发或中断可能已有部分文件到位，以 success 及清理回执为准。同名不同内容会暂停，先用 rescue 将远端导出至新目录，核实本地冲突后再 recover。未声明、空目录、可疑链接或损坏分片会保留现场。
+- 对应关系必须明确。项目相对路径直接使用，声明的绝对目录可通过独立 argv、`--参数=路径`、vars、`{output}` 或 GPUJOB_OUTPUT 传入。远端目录参数会映射到私有目录。工具不会改写脚本字面量、动态计算的绝对路径或通用配置。工作区之外的写入无法自动回收。预检无法证明程序未来的所有写入行为。
+- `gpujob history` 列出已导入记录。`gpujob show v50:1`、`gpujob logs v51:1`、`gpujob result v4:j... --path` 使用带前缀的只读编号。`gpujob jobs --all` 显示现行队列。旧记录不可重发或取消。历史结果分散在多个位置时，查看回执目录下 delivery.json 的逐文件路径。
+- 需要执行期间回传时，`publish = ["published.json"]` 指向首个输出目录下的相对清单，内容为相对文件名到 `[字节数, SHA256]` 的对象。`[checkpoint_streams]` 中按名称指定每次上限字节。作业在 `gpujob-stream/名称/publish.json` 原子发布 step 和 files，等待 `gpujob-acks/名称/清单摘要.json`。控制端校验并持久化后才确认。已确认的检查点在第一个输出目录旁 `.gpujob-live/作业标识`，由项目管理。普通训练无需此协议。
+
+```bash
+# 脚本写入 GPUJOB_OUTPUT 时，每次可指定独立目录
+gpujob run train.py --on worker:auto:4 --out outputs/experiment-1
+gpujob result --last --path
+# 脚本使用自己的目录参数时同时给出声明
+gpujob run infer.py --on worker:0 --out predictions -- --output predictions
+```
 
 ## 首次运行
 
@@ -18,7 +35,7 @@ gpujob servers
 gpujob doctor worker
 ```
 
-这是首次接入的另一种写法。默认控制端节点名 local，默认工作根在各端用户目录 `~/gpujob-work`，并行名称改为对应的 `~/入口名-work`。优先选已挂载数据盘下的新目录。已有目录、信任或挂载异常必须先核实。`-y` 跳过可选的映射向导，非交互和 JSON 模式不会等待输入。重复 add 会检查已登记的服务器并复用。`remove worker` 只注销目标，存在活动或未回收任务时阻止操作，旧结果、资源和执行器仍保留。恢复同名登记要指向原机器。
+这是首次接入的另一种写法。默认主机名 local，源码安装的主机工作根为安装根下的 runtime，远端为 ~/gpujob-work。优先选已挂载数据盘下的新目录。已有目录、信任或挂载异常必须先核实。`-y` 跳过可选的映射向导，非交互和 JSON 模式不会等待输入。重复 add 会检查已登记的服务器并复用。`remove worker` 只注销目标，存在活动或未回收任务时阻止操作，旧结果、资源和执行器仍保留。恢复同名登记要指向原机器。
 
 ## 看懂一次预检
 
@@ -104,13 +121,13 @@ GPUJob 在主机上接收命令，将一个作业放在一台 Linux 机器上执
 
 主机需要 Python 3.11 以上、SQLite 支持、tmux、OpenSSH 和 rsync。两端需要 Linux 的 /proc、findmnt、/usr/bin/python3（至少 3.7）与 /usr/bin/rsync。GPU 任务另需可用的 nvidia-smi、驱动和目标环境。确保两台机器时钟接近、SSH 主机密钥已核实、批处理登录可用。请先用 findmnt 核实数据盘，检查空间和 inode。示例使用双方用户主目录的新子目录。真实大作业应改用已挂载数据盘上专属新目录，父目录须存在。
 
-在解压目录执行。下文约定主机叫 main，SSH 别名和远端节点名都叫 worker，程序名为 gpujob。并行安装时用对应的入口名替换。
+在解压目录执行。下文约定主机叫 main，SSH 别名和远端节点名都叫 worker，程序名为 gpujob。
 
 ```bash
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes worker 'hostname; command -v python3 rsync findmnt'
 python3.11 install.py --user
 export PATH="$HOME/.local/bin:$PATH"
-gpujob init --name main --work "$HOME/gpujob-work"
+gpujob init --name main --work "$HOME/.local/share/gpujob/runtime"
 gpujob node add worker --work '~/gpujob-work'
 gpujob doctor
 cd examples/hello
@@ -118,7 +135,7 @@ gpujob run --on worker:cpu --wait
 cat "$(gpujob result --last --path)/metrics.json"
 ```
 
-看到远端主机名、Hello GPUJob、GPU 数 0 和端口，即已完成最小远程闭环。`--last` 在提交的项目根目录使用。有并发任务时用数字 ID 明确指定。SSH 别名不同时用 `gpujob node add worker --ssh lab-box --work '~/gpujob-work'`。若需独立 SSH 配置，在首次添加时传 `--ssh-config "$HOME/.ssh/config"`。程序不会代设免密登录。控制端配置位于 `~/.config/gpujob/`。程序放在 `~/.local/bin` 和 `~/.local/share/gpujob` 下。安装程序不改 shell 启动文件。
+看到远端主机名、Hello GPUJob、GPU 数 0 和端口，即已完成最小远程闭环。`--last` 在提交的项目根目录使用。有并发任务时用数字 ID 明确指定。SSH 别名不同时用 `gpujob node add worker --ssh lab-box --work '~/gpujob-work'`。若需独立 SSH 配置，在首次添加时传 `--ssh-config "$HOME/.ssh/config"`。程序不会代设免密登录。源码安装的配置在工具根的 config 目录。
 
 ## 2　直接执行脚本
 
@@ -149,7 +166,7 @@ gpujob run train.sh --on main:0,2
 | `worker:4` | 只用 4 号卡 |
 | `worker:auto:4` | 在指定服务器选择任意四张空闲卡，允许不连续，不足时在该机排队 |
 | `auto:4 --prefer worker` | 允许任一已登记节点，优先 worker，始终单机四卡 |
-| `main:0-2` | 在主机本地执行，同盘隔离快照，不经过 SSH |
+| `main:0-2` | 本地原项目执行，按进程设置可见卡 |
 | `worker:cpu` | 不申请 GPU。未配置目标且未传 `--on` 时默认本机 CPU |
 
 默认忙时排队。显式 `--busy fail` 只在卡可用时接受。无权使用、卡号不存在和卡数超过可用设备范围会报错。查询空闲不等于获得资源许可。与其他用户之间没有系统级独占。程序以 UUID 设置可见设备，训练进程内按 0 到 N−1 编号。脚本里出现 CUDA_VISIBLE_DEVICES 会有轻量警告，不会触发自动改写。自行覆盖该变量可能逃离申请范围，须人工检查。
@@ -162,11 +179,11 @@ gpujob run --on worker:auto:4 --env torch -- deepspeed --master_port '{port}' tr
 gpujob run --on worker:cpu -- bash -c 'echo "$MASTER_PORT" > "$GPUJOB_OUTPUT/port.txt"'
 ```
 
-`--` 后面按原始参数数组执行。外部启动器要事先安装，核对其单机配置、端口参数和设备选择规则。透传命令只校验解释器、声明的模块和资源，仍需核实第三方命令及参数。不要让主机先展开远端变量。提供 GPUJOB_NGPUS、GPUJOB_CARDS、GPUJOB_ID（内部工作区标识）、GPUJOB_OUTPUT、MASTER_PORT 和 MASTER_ADDR。需要 argv 参数时支持 `'{gpus}'`、`'{port}'`、`'{output}'` 等占位符。端口先探测、再用工具内部锁预留，其他程序仍有抢占窗口。任务使用单独的 HOME、临时区和缓存目录，默认不继承交互式登录环境或凭据。
+`--` 后面按原始参数数组执行。外部启动器要事先安装，核对其单机配置、端口参数和设备选择规则。透传命令只校验解释器、声明的模块和资源，仍需核实第三方命令及参数。不要让主机先展开远端变量。提供 GPUJOB_NGPUS、GPUJOB_CARDS、GPUJOB_ID（内部工作区标识）、GPUJOB_OUTPUT、MASTER_PORT 和 MASTER_ADDR。需要 argv 参数时支持 `'{gpus}'`、`'{port}'`、`'{output}'` 等占位符。端口先探测、再用工具内部锁预留，其他程序仍有抢占窗口。远端任务使用单独的 HOME、临时区和缓存目录，默认不继承交互式登录环境或凭据。
 
 ## 3　三层配置与文件约定
 
-**第一层**　简单脚本无需登记。代码按项目快照执行，默认回收 `outputs/`。配置缺省时当前目录就是项目根。不要从用户目录、数据根目录或含无关项目的目录提交。
+**第一层**　简单脚本无需登记。本机按原目录执行，远端按同步清单执行，默认回收 `outputs/`。配置缺省时当前目录就是项目根。不要从用户目录、数据根目录或含无关项目的目录提交。
 
 **第二层**　项目根的 `gpujob.toml` 可以写注释。下面的配置只给 train.py 套用 torchrun。切换 infer.py 时仍走 Python。
 
@@ -219,8 +236,8 @@ reports/*.html
 ```
 
 - `--include checkpoints/best.pt` 加入单个被忽略文件，可重复，也可指定目录。不会因此上传旁边的权重。软链接默认跳过并提示，显式包含链接时需要改为真实路径或资源映射。常见密钥名会被拦截，程序不会扫描全部文件内容，提交前仍应自行检查。
-- `--out exp_v2` 替换原有回收目录，可重复。按工作区项目根的相对路径指定，输入和输出不得重叠。GPUJOB_OUTPUT 指向第一个输出目录。脚本若只认自己的 `--output`，需同时将该参数传给脚本。所有声明目录都要产生非空文件。`required` 声明的文件还必须存在且非空。
-- 本机执行使用筛选过的隔离快照，优先文件系统写时复制，不支持时复制一次。同盘重命名进入工作区，完成后直接发布，保留该工作副本。远端作业通过 SSH 和 rsync 增量直传，支持中断后的部分文件复用。8 MiB 以内的普通代码按内容复用。显式临时输入不进代码缓存。反复使用的大权重建议登记为资源。
+- `--out exp_v2` 替换声明，可重复。相对目录以项目根为基准。脚本若接受 `--output`，需同时传递给脚本。GPUJOB_OUTPUT 始终指向第一个声明目录。目录应有非空文件，required 指定必需产物。
+- 远端通过 SSH 与 rsync 增量直传，支持部分文件复用。8 MiB 以内的普通代码按内容复用。临时输入不进代码缓存。重复使用的大权重建议登记资源。
 
 ## 4　复用公共数据集和权重
 
@@ -249,7 +266,7 @@ gpujob service status
 gpujob recover
 ```
 
-数字是作业 ID。`logs -f` 读取周期镜像，可能延迟几秒。`wait` 和 `collect` 默认最多等待 120 秒，客户端超时不取消作业。`run --wait` 持续跟随，退出客户端不代表取消。`result --path` 显示首个回收目录，额外补拉后可能显示汇总目录。`--to` 需新目录，会保留原输出层次。归档中有 logs、receipt.json 和 execution.json。失败、超时和取消后如已产生结果，也走回收校验。启动前就取消的任务没有训练回执。
+ID 指当前队列的作业。日志可能延迟几秒。wait 和 collect 默认最多等待 120 秒，超时不取消作业。run --wait 持续跟随，关掉客户端不会取消。result --path 显示首个项目输出路径。result --to 是可选的额外复制，要求目标不存在。回执、日志和执行信息位于 runtime/receipts。失败、取消也会检查已有产物。调度前取消没有执行回执。
 
 | 现象 | 操作 |
 |---|---|
@@ -272,6 +289,6 @@ gpujob recover
 
 在仓库根可执行 `python3.11 -I -B tests/test_core.py`。完成节点登记后运行 `python3.11 -I -B tests/smoke.py worker`，会产生五个合成 CPU 作业，其中一个故意失败。PyTorch 例子在 examples/pytorch-ddp，运行前确认资源许可和解释器映射。只给 train.py 配置 torchrun，infer.py 是单进程启动探针。
 
-升级采用并行安装，旧队列留给旧版本。详见 [迁移与回滚](upgrade.md)。安装 Skill 仅需将 skills/gpujob-training 复制到主机的 ~/.agents/skills 下，先备份同名旧文件。核对全局指令有无锁定旧入口。升级时同步更新 references，用两个项目的新会话验证发现、显式调用和自然语言预检。卸载时移出整个 Skill 目录，恢复旧副本和自己改过的引导区块。Skill 不参与运行时调度。
+升级前先排空并停服，变更后检查每个节点。详见 [迁移与回滚](upgrade.md)。安装 Skill 仅需将 skills/gpujob-training 复制到主机的 ~/.agents/skills 下，先备份同名旧文件。核对全局指令有无锁定旧入口。升级时同步更新 references，用两个项目的新会话验证发现、显式调用和自然语言预检。卸载时移出整个 Skill 目录，恢复旧副本和自己改过的引导区块。Skill 不参与运行时调度。
 
 若 Codex 以受限沙箱运行，远端预检需要连通已授权的 SSH 别名。提交还需要对 GPUJob 工作目录的写权限。建议在受信任的主机终端先执行 `gpujob service start`，再让会话使用明确获准的目录和网络范围。新会话不自动获得该权限。工作目录若以同一路径绑定挂载，程序会核对原挂载、同一文件系统设备与准确子路径，再检查原有卷标。不同卷或绑定到其他目录仍会被拦截。

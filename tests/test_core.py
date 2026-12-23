@@ -28,7 +28,7 @@ class Isolated(unittest.TestCase):
         self.node = dict(name="lab", ssh="", volume=self.volume)
         self.patch(c, "CFG", self.base / "cfg")
         self.patch(pr, "CFG", c.CFG)
-        self.patch(sc, "CFG", c.CFG)
+        self.patch(sc, "LOG", c.CFG / "service.log")
         c.save_toml(c.CFG / "settings.toml", dict(local="lab", reserve_gib=0))
         c.save_toml(c.CFG / "nodes/lab.toml", self.node)
         self.j = "a" * 32
@@ -295,7 +295,13 @@ class Isolated(unittest.TestCase):
 
     def test_transfer_failure_damage_restart(self):
         self.output()
-        a = dict(id=1, uuid=self.j)
+        a = dict(id=1, uuid=self.j, origin=str(self.root))
+        self.p.update(
+            destinations={
+                "outputs": dict(path=str(self.root / "outputs"), mount=w.mount(self.root))
+            },
+            source_mount=w.mount(self.root),
+        )
         d = sc.directory(a)
         d.mkdir()
         w.write(d / "request", dict(token=self.token))
@@ -322,7 +328,7 @@ class Isolated(unittest.TestCase):
                 (tmp / "files/outputs/save.pt").write_bytes(b"damage")
             return {}
 
-        self.patch(sc, "transfer", transfer)
+        self.patch(sc.delivery, "transfer", transfer)
 
         def attempt():
             sc.finish(a, d, n, self.p, self.r, dict(plan=self.p, extra=[], accept_empty=False))
@@ -344,6 +350,9 @@ class Isolated(unittest.TestCase):
         self.assertFalse(self.r.exists())
         self.assertTrue((d / "clean").exists())
         self.assertNotIn("start", log)
+        self.assertTrue((self.root / "outputs/save.pt").is_file())
+        self.assertFalse((sc.archive(a) / "files").exists())
+        self.assertFalse((self.work / "results").exists())
 
 
 if __name__ == "__main__":

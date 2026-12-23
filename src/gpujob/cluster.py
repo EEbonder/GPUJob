@@ -107,9 +107,7 @@ def add(a):
     c.CFG.mkdir(exist_ok=True, parents=True)
     with lock(c.CFG / "register.lock", True):
         if not (c.CFG / "settings.toml").exists():
-            c.init_root(
-                a.local_name, a.local_work or str(P.home() / (c.PROGRAM + "-work")), a.allow_root_fs
-            )
+            c.init_root(a.local_name, a.local_work or str(c.DEFAULT_WORK), a.allow_root_fs)
         schema()
         ns = c.nodes()
         if alias in ns:

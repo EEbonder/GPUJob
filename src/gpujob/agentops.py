@@ -150,7 +150,7 @@ def routed(r, p, argv, env):
     route = p["route"]
 
     def expand(x):
-        return x.replace("{code}", str(r / "files"))
+        return x.replace("{code}", str(w.project_dir(r, p)))
 
     if route["paths"]:
         path = r / "tmp/gpujob-paths.json"
@@ -169,7 +169,7 @@ def routed(r, p, argv, env):
     for key, src in route["configs"].items():
         d = r / "tmp/.gpujob-configs"
         d.mkdir(exist_ok=True)
-        w.write(d / (w.digest(key) + ".json"), adapt(w.read(r / "files" / w.rel(src))))
+        w.write(d / (w.digest(key) + ".json"), adapt(w.read(w.project_dir(r, p) / w.rel(src))))
     if route["hard"] and not p.get("image"):
         w.need(
             p["python"].startswith("/usr/") and not p["cards"],

@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.2.0rc1
+
+- Source installs use one configurable root and one replaceable app. The installer checks active processes and preserves one rollback copy.
+- Native local jobs run in place. Remote delivery verifies declared files directly in the originating project without overwriting different content. Job metadata no longer owns completed outputs.
+- Added namespaced historical queries, per-node GPU pools and verified live markers and checkpoint acknowledgements.
+
 ## 5.1.0rc1
 
 - A clean user can discover SSH aliases, register the first server and start a CPU job without editing configuration. The original node and project commands remain available.

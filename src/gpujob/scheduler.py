@@ -2,6 +2,8 @@
 import concurrent.futures
 import mappings, itertools, environments
 import contextlib
+import hashlib
+import delivery
 import fcntl
 import json
 import os
@@ -23,6 +25,9 @@ from worker import (
     copy,
     digest,
     flushdir,
+    output_dir,
+    encoded,
+    marker_record,
     guard,
     lock,
     need,
@@ -36,7 +41,7 @@ from worker import (
     verify,
     write,
 )
-from config import BIN, CFG, PROGRAM, local, nodes, rpc, settings, transfer, work
+from config import BIN, LOG, PROGRAM, local, nodes, rpc, settings, transfer, work
 from project import build, candidate
 
 DONE = {
@@ -96,7 +101,7 @@ def directory(a):
 
 
 def archive(a):
-    return safe(work() / "results" / ("%s-%s" % (a["id"], a["uuid"])))
+    return safe(work() / "receipts" / ("%s-%s" % (a["id"], a["uuid"])))
 
 
 def change(i, state, note="", code="", delay=0, **kw):
@@ -150,7 +155,7 @@ def summary(data, sel, ident=None):
         python=s["python"],
         launcher=s["launcher"],
         command=argv,
-        outputs=s["outputs"],
+        outputs=[v["path"] for v in s.get("destinations", {}).values()] or s["outputs"],
         resources={k: x["path"] for k, x in s["resources"].items()},
         source_files=len(data["files"]),
         source_bytes=data["bytes"],
@@ -178,9 +183,12 @@ def submit(a):
     if sel["busy"] and data["busy"] == "fail":
         raise Problem("BUSY", "target busy: " + data["on"])
     w = work()
+    direct = sel["spec"].get("direct") and data["on"].split(":")[0] != "auto"
     capacity(
         w,
-        data["bytes"] + data["spec"]["peak"] + sel["spec"]["transfer_plan"]["staged_bytes"],
+        (0 if direct else data["bytes"])
+        + data["spec"]["peak"]
+        + sel["spec"]["transfer_plan"]["staged_bytes"],
         data["spec"]["reserve"],
     )
     uid = secrets.token_hex(16)
@@ -192,6 +200,10 @@ def submit(a):
     for k, signature0 in data["files"].items():
         src = P(data["external"].get(k, P(data["source"]) / k))
         need(signature(src) == signature0, "changed source " + k, "CHANGED")
+        if direct:
+            if k in data["pins"]:
+                need(stamp(src)[1] == data["pins"][k], "local pin mismatch", "CHECKSUM")
+            continue
         dst = d / "files" / k
         copy(src, dst)
         need(signature(src) == signature0, "changed source " + k, "CHANGED")
@@ -297,13 +309,13 @@ def stage(a, data, n, p):
             push=tx,
         )
     else:
-        # Same filesystem: turn the single frozen snapshot into the workspace.
-        if (d / "files").exists():
+        # Explicit containers still need an isolated bind mount.
+        if not p.get("direct") and (d / "files").exists():
             need(not any((r / "files").iterdir()), "nonempty local workspace")
             os.rename(str(d / "files"), str(r / "files"))
             flushdir(r)
             flushdir(d)
-        stats(d, push_bytes=0, local_move=True)
+        stats(d, push_bytes=0, direct=bool(p.get("direct")))
     stats(d, stage_seconds=round(time.monotonic() - t, 3))
     write(d / "staged", True)
 
@@ -319,31 +331,89 @@ def sync_log(a, n, r, d, force=False):
 
 
 def check_receipt(dest, z):
-    need(read(safe(dest / "receipt.json")) == z, "archive receipt mismatch", "CHECKSUM")
-    verify(dest, z["files"])
+    return delivery.check(dest, z)
+
+
+def receive(a, d, n, p, r, item):
+    key, sha = item["key"], item["sha"]
+    stream = "step" in item
+    need(re.fullmatch("[a-f0-9]{64}", sha), "invalid digest")
+    src = output_dir(r, p, p["outputs"][0])
+    if stream:
+        need(key in p["checkpoint_streams"], "unexpected stream")
+        src = src / "gpujob-stream" / rel(key)
+        base = safe(delivery.live_base(p) / "checkpoints" / key)
+        marker = "publish.json"
+    else:
+        need(key in p["publish"], "unexpected marker")
+        base = safe(delivery.live_base(p) / "published" / rel(key))
+        marker = key
+    base.mkdir(parents=True, exist_ok=True)
+    head = base / "head.json"
+    prev = read(head) if head.is_file() else {}
+    if prev.get("sha256") == sha and not stream:
+        return
+    if stream and prev.get("sha256") != sha:
+        need(item["step"] > prev.get("step", -1), "nonmonotonic stream")
+    target = safe(base / sha)
+    files = item["files"]
+    need(files[marker][1] == sha, "wrong marker", "CHECKSUM")
+    if not target.exists():
+        capacity(work(), sum(x[0] for x in files.values()), p["reserve"])
+        tmp = safe(base / (".partial-" + sha))
+        tmp.mkdir(exist_ok=True)
+        transfer(n, src, tmp, list(files), False)
+        verify(tmp, files)
+        for k in files:
+            with (tmp / rel(k)).open("rb") as h:
+                os.fsync(h.fileno())
+            flushdir((tmp / k).parent)
+        flushdir(tmp)
+        tmp.rename(target)
+        flushdir(base)
+    verify(target, files)
+    note = dict(job=a["uuid"], stream=key, step=item.get("step"), sha256=sha)
+    write(head, note)
+    if stream:
+        ack = job_rpc(a, "ack", live=digest(p), key=key, sha=sha, step=item["step"])
+        need(ack == note, "bad stream acknowledgement", "CHECKSUM")
+
+
+def check_streams(a, d, p, z):
+    if z["final"]["state"] != "success":
+        return
+    for key, cap in p.get("checkpoint_streams", {}).items():
+        base = safe(delivery.live_base(p) / "checkpoints" / rel(key))
+        head = read(safe(base / "head.json"))
+        sha = head["sha256"]
+        need(
+            re.fullmatch("[a-f0-9]{64}", sha)
+            and head["job"] == a["uuid"]
+            and head["stream"] == key,
+            "bad stream receipt",
+        )
+        sig, doc, parts = marker_record(base / sha / "publish.json", cap)
+        need(sig[1] == sha and head["step"] == doc["step"], "bad checkpoint marker", "CHECKSUM")
+        verify(base / sha, parts)
+        ack = "files/" + p["outputs"][0] + "/gpujob-acks/" + key + "/" + sha + ".json"
+        need(
+            z["files"].get(ack)
+            == [len(encoded(head)) + 1, hashlib.sha256(encoded(head) + b"\n").hexdigest()],
+            "missing stream acknowledgement",
+            "CHECKSUM",
+        )
 
 
 def publish(a, d, n, p, r, z):
+    check_streams(a, d, p, z)
     w = work()
     dest = archive(a)
     start_time = time.monotonic()
     if not dest.exists():
-        if n["ssh"]:
-            tmp = safe(w / "pending" / a["uuid"])
-            tmp.mkdir(exist_ok=True)
-            amount = sum(v[0] for v in z["files"].values())
-            capacity(w, amount, p["reserve"])
-            tx = transfer(n, r, tmp, list(z["files"]), False)
-            stats(d, pull=tx, pull_bytes=amount)
-        else:
-            tmp = safe(r)
-            stats(d, pull_bytes=0)
-        verify(tmp, z["files"])
-        for k in z["files"]:
-            path = tmp / rel(k)
-            with path.open("rb") as h:
-                os.fsync(h.fileno())
-            flushdir(path.parent)
+        tmp = safe(w / "pending" / a["uuid"])
+        tmp.mkdir(exist_ok=True)
+        tx, amount = delivery.deliver(a, n, p, r, z, tmp)
+        stats(d, pull=tx, pull_bytes=amount)
         write(tmp / "receipt.json", z)
         write(
             tmp / "execution.json",
@@ -379,23 +449,13 @@ def finish(a, d, n, p, r, params):
             need("receipt" in z, "missing workspace before receipt", "INTERRUPTED")
             publish(a, d, n, p, r, z)
     z = read(d / "receipt")
+    check_streams(a, d, p, z)
     change(i, "cleaning")
     check_receipt(dest, z)
-    if n["ssh"]:
-        ack = job_rpc(a, "clean", receipt=z["receipt"], files=z["files"], **params)
-        need(ack["state"] == "absent", "cleanup not confirmed", "CLEANUP")
-    else:
-        need(not r.exists(), "local workspace remained", "CLEANUP")
-        for key in ("tmp", "cache"):
-            child = safe(dest / key)
-            if child.exists():
-                no_mounts(child)
-                need(
-                    child.parent == dest and shutil.rmtree.avoids_symlink_attacks, "unsafe scratch"
-                )
-                shutil.rmtree(str(child))
+    ack = job_rpc(a, "clean", receipt=z["receipt"], files=z["files"], **params)
+    need(ack["state"] == "absent", "cleanup not confirmed", "CLEANUP")
     write(d / "clean", dict(time=time.time(), state="absent", receipt=z["receipt"]))
-    if n["ssh"] and (d / "files").exists():
+    if (d / "files").exists():
         # Only discard verified input copies owned by this submission.
         try:
             snapshot = safe(d / "files")
@@ -415,7 +475,7 @@ def finish(a, d, n, p, r, params):
         if rc in (0, None)
         else "EXIT_" + str(rc)
     )
-    change(i, z["final"]["state"], str(dest), code=code)
+    change(i, z["final"]["state"], read(dest / "delivery.json")["output"], code=code)
 
 
 def allocate(a, data, d):
@@ -489,7 +549,8 @@ def tick(i):
         stage(a, data, n, p)
         change(i, "starting")
         return
-    z = job_rpc(a, "cancel" if a["cancel"] else "state")
+    live = digest(p) if p.get("publish") or p.get("checkpoint_streams") else None
+    z = job_rpc(a, "cancel" if a["cancel"] else "state", live=live)
     state = z["state"]
     if state == "absent":
         raise Problem("INTERRUPTED", "workspace absent without receipt")
@@ -503,6 +564,8 @@ def tick(i):
         if not (d / "launch-proof").exists():
             write(d / "launch-proof", z["proof"])
         change(i, "running", delay=2)
+        for item in z.get("publications", []):
+            receive(a, d, n, p, r, item)
         sync_log(a, n, r, d)
         return
     if state == "launching":
@@ -585,19 +648,14 @@ def start():
         if stop.exists():
             stop.unlink()
         need(shutil.which("tmux"), "install tmux or launch service foreground", "SERVICE")
-        cmd = (
-            shlex.quote(str(BIN))
-            + " service foreground >> "
-            + shlex.quote(str(CFG / "service.log"))
-            + " 2>&1"
-        )
+        cmd = shlex.quote(str(BIN)) + " service foreground >> " + shlex.quote(str(LOG)) + " 2>&1"
         sp.run(
             [
                 "tmux",
                 "-f",
                 "/dev/null",
                 "-S",
-                str(CFG / "tmux.sock"),
+                str(w / "tmux.sock"),
                 "new-session",
                 "-d",
                 "-s",
@@ -611,7 +669,7 @@ def start():
             if alive():
                 return
             time.sleep(0.1)
-        raise Problem("SERVICE", "check " + str(CFG / "service.log"))
+        raise Problem("SERVICE", "check " + str(LOG))
 
 
 def stop():

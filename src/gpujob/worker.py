@@ -154,7 +154,7 @@ def initialize(work, cluster, root_ok=False):
     w.mkdir(mode=0o700)
     marker = secrets.token_hex(16)
     write(w / ".volume", dict(cluster=cluster, marker=marker))
-    for k in ("jobs", "results", "locks", "tmp", "cache", "resources", "pending", "submissions"):
+    for k in ("jobs", "receipts", "locks", "tmp", "cache", "resources", "pending", "submissions"):
         (w / k).mkdir(mode=0o700)
     return dict(
         work=str(w),
@@ -412,10 +412,34 @@ def master_port(w):
     raise Problem("BUSY", "no rendezvous port")
 
 
+def project_dir(root, p):
+    return safe(p["direct"]) if p.get("direct") else root / "files"
+
+
+def output_dir(root, p, k):
+    if p.get("direct"):
+        t = p["destinations"][rel(k)]
+        path = safe(t["path"])
+        check_mount(path, t["mount"])
+        return path
+    return safe(root / "files" / rel(k))
+
+
+def local_files(r, p):
+    for k in p["outputs"]:
+        out = output_dir(r, p, k)
+        if out.exists():
+            for path in walk(out):
+                key = rel(k + "/" + str(path.relative_to(out)))
+                yield key, path
+
+
 def command(plan, root, port):
     values = {
-        "output": str(root / "files" / plan["outputs"][0]),
-        "code": str(root / "files"),
+        "output": str(output_dir(root, plan, plan["outputs"][0]))
+        if plan.get("direct")
+        else str(root / "files" / plan["outputs"][0]),
+        "code": str(project_dir(root, plan)),
         "gpus": str(len(plan["cards"])),
         "python": plan["python"],
         "job_id": plan["id"],
@@ -426,12 +450,18 @@ def command(plan, root, port):
     values.update({"resource." + k: v["path"] for k, v in plan["resources"].items()})
     values.update(
         {
-            "input." + k: str(root / "files" / ".gpujob-inputs" / k)
+            "input."
+            + k: plan.get("direct_inputs", {}).get(k, str(root / "files" / ".gpujob-inputs" / k))
             for k in plan.get("input_names", [])
         }
     )
 
     def expand(x):
+        if not plan.get("direct"):
+            flag, sep, path = x.partition("=") if x.startswith("--") and "=" in x else ("", "", x)
+            for key, dst in plan.get("destinations", {}).items():
+                if path == dst["path"] or path.startswith(dst["path"] + "/"):
+                    return flag + sep + str(root / "files" / key) + path[len(dst["path"]) :]
         return re.sub(
             r"\{(code|output|gpus|python|job_id|tmp|cache|port|(?:input|resource)\.[\w.-]+)\}",
             lambda m: values[m[1]],
@@ -487,7 +517,7 @@ def monitor(w, r, p, proof, port):
     ):
         path = r / "cache" / key
         path.mkdir(exist_ok=True)
-        env[key] = str(path)
+        env[key] = str(P.home()) if key == "HOME" and p.get("direct") else str(path)
     for k, x in p["resources"].items():
         env[k] = x["path"]
     env.update(
@@ -497,7 +527,7 @@ def monitor(w, r, p, proof, port):
         MASTER_ADDR="127.0.0.1",
         GPUJOB_CARDS=",".join(map(str, p["cards"])),
         GPUJOB_ID=p["id"],
-        GPUJOB_OUTPUT=str(r / "files" / p["outputs"][0]),
+        GPUJOB_OUTPUT=str(output_dir(r, p, p["outputs"][0])),
         TMPDIR=str(r / "tmp"),
         TMP=str(r / "tmp"),
         TEMP=str(r / "tmp"),
@@ -510,7 +540,7 @@ def monitor(w, r, p, proof, port):
     with (r / "logs/run.log").open("ab", buffering=0) as log:
         worker = sp.Popen(
             argv,
-            cwd=str(safe(r / "files" / p.get("cwd", "."))),
+            cwd=str(safe(project_dir(r, p) / p.get("cwd", "."))),
             env=env,
             start_new_session=True,
             stdin=sp.DEVNULL,
@@ -610,7 +640,12 @@ def supervise_locked(w, r, m, j):
     try:
         plan = read(m / "plan")
         need(digest(plan) == read(m / "launch") and plan["id"] == j, "plan mismatch")
-        verify(r / "files", plan["files"])
+        if plan.get("direct"):
+            check_mount(safe(plan["direct"]), plan["source_mount"])
+            for path, s in plan["direct_sources"].items():
+                need(signature(P(path)) == s, "queued local source changed: " + path, "CHANGED")
+        else:
+            verify(r / "files", plan["files"])
         if plan.get("environment"):
             companion().prelaunch(w, plan)
         for x in plan["resources"].values():
@@ -631,7 +666,9 @@ def supervise_locked(w, r, m, j):
                 time.sleep(0.25)
         port, portlock = master_port(w)
         for name in plan["outputs"]:
-            safe(r / "files" / rel(name)).mkdir(parents=True, exist_ok=True)
+            output_dir(r, plan, name).mkdir(parents=True, exist_ok=True)
+        if plan.get("direct"):
+            write(m / "before", {k: signature(path) for k, path in local_files(r, plan)})
         proof = dict(
             id=j,
             binding=read(m / "owner")["binding"],
@@ -663,6 +700,84 @@ def declared(k, paths):
     return any(k == p or k.startswith(p + "/") for p in paths)
 
 
+def marker_record(path, cap=None):
+    need(safe(path).is_file() and path.stat().st_size <= 2**20, "bad publish marker")
+    sig = stamp(path)
+    doc = read(path)
+    if cap is not None:
+        need(
+            isinstance(doc, dict)
+            and set(doc) == {"step", "files"}
+            and type(doc["step"]) is int
+            and doc["step"] >= 0,
+            "bad checkpoint step",
+        )
+        parts = doc["files"]
+    else:
+        parts = doc
+    need(isinstance(parts, dict) and 0 < len(parts) <= 4096, "bad publication list")
+    for part, v in parts.items():
+        need(
+            rel(part) != path.name
+            and ".partial" not in P(part).parts
+            and isinstance(v, list)
+            and len(v) == 2
+            and type(v[0]) is int
+            and v[0] >= 0
+            and isinstance(v[1], str)
+            and re.fullmatch("[a-f0-9]{64}", v[1]),
+            "invalid publication entry",
+        )
+    need(cap is None or sum(x[0] for x in parts.values()) <= cap, "stream exceeds cap", "BUDGET")
+    need(stamp(path) == sig, "changed publication", "CHECKSUM")
+    return sig, doc, parts
+
+
+def publications(r, p):
+    out = output_dir(r, p, p["outputs"][0])
+    items = []
+    for k in p.get("publish", []):
+        f = safe(out / rel(k))
+        if f.exists():
+            sig, doc, parts = marker_record(f)
+            for part, v in parts.items():
+                need(
+                    part != k and safe(out / part).stat().st_size == v[0], "incomplete publication"
+                )
+            items.append(dict(key=k, files=dict(parts, **{k: sig}), sha=sig[1]))
+    for key, cap in p.get("checkpoint_streams", {}).items():
+        base = safe(out / "gpujob-stream" / rel(key))
+        f = safe(base / "publish.json")
+        if not f.exists():
+            continue
+        ack = safe(out / "gpujob-acks" / key / (stamp(f)[1] + ".json"))
+        if ack.exists():
+            continue
+        sig, doc, parts = marker_record(f, cap)
+        for part, v in parts.items():
+            need(safe(base / part).stat().st_size == v[0], "incomplete checkpoint")
+        items.append(
+            dict(key=key, step=doc["step"], sha=sig[1], files=dict(parts, **{"publish.json": sig}))
+        )
+    return items
+
+
+def acknowledge(r, p, q):
+    key, sha = q["key"], q["sha"]
+    need(key in p["checkpoint_streams"] and re.fullmatch("[a-f0-9]{64}", sha), "unknown checkpoint")
+    out = output_dir(r, p, p["outputs"][0])
+    marker = out / "gpujob-stream" / rel(key) / "publish.json"
+    dst = safe(out / "gpujob-acks" / key / (sha + ".json"))
+    sig, doc, parts = marker_record(marker, p["checkpoint_streams"][key])
+    need(sig[1] == sha and q["step"] == doc["step"], "stale checkpoint", "CHECKSUM")
+    verify(marker.parent, parts)
+    need(stamp(marker) == sig, "marker changed", "CHECKSUM")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    ack = dict(job=q["id"], step=doc["step"], stream=key, sha256=sha)
+    write(dst, ack)
+    return ack
+
+
 def inventory(r, p, extra, accept_empty):
     # Identify new or changed work files. Never enumerate external data roots.
     need(
@@ -674,6 +789,7 @@ def inventory(r, p, extra, accept_empty):
         all(
             x.name
             in {
+                "before",
                 "owner",
                 "launch",
                 "blocked",
@@ -695,8 +811,15 @@ def inventory(r, p, extra, accept_empty):
     found = {}
     unknown = []
     counts = dict.fromkeys(names, 0)
-    for f in walk(r / "files"):
-        k = rel(str(f.relative_to(r / "files")))
+    before = read(r / "meta/before") if p.get("direct") and (r / "meta/before").exists() else {}
+    listing = (
+        local_files(r, p)
+        if p.get("direct")
+        else ((rel(str(f.relative_to(r / "files"))), f) for f in walk(r / "files"))
+    )
+    for k, f in listing:
+        if p.get("direct") and (not (r / "meta/start").is_file() or before.get(k) == signature(f)):
+            continue
         v = stamp(f)
         if k in p["files"] and v == p["files"][k]:
             continue
@@ -739,6 +862,11 @@ def inventory(r, p, extra, accept_empty):
                     ".jsonl",
                 ):
                     unknown.append(str(path.relative_to(r)) + " [scratch]")
+    for marker in p.get("publish", []):
+        output = output_dir(r, p, names[0])
+        f = safe(output / rel(marker))
+        if f.exists():
+            verify(output, marker_record(f)[2])
     missing = [k for k, n in counts.items() if not n]
     for k in p.get("required", []):
         need(
@@ -748,7 +876,11 @@ def inventory(r, p, extra, accept_empty):
         )
     for name in found:
         if name.startswith("files/") and name.endswith(".index.json"):
-            for shard in read(r / name).get("weight_map", {}).values():
+            index = r / name
+            if p.get("direct"):
+                key = next(k for k in names if declared(name[6:], [k]))
+                index = output_dir(r, p, key) / P(name[6:]).relative_to(key)
+            for shard in read(index).get("weight_map", {}).values():
                 key = str((P(name).parent / rel(shard)))
                 need(key in found and found[key][0] > 0, "missing shard " + key, "CHECKSUM")
     need(not unknown, "undeclared work files: " + ", ".join(unknown[:6]), "EXTRA")
@@ -918,7 +1050,16 @@ def dispatch(c, q):
         return dict(state="absent")
     m = r / "meta"
     if op == "state":
-        return state(r)
+        status = state(r)
+        if status["state"] == "running" and q.get("live"):
+            plan = read(m / "plan")
+            need(digest(plan) == q["live"], "plan mismatch")
+            status["publications"] = publications(r, plan)
+        return status
+    if op == "ack":
+        plan = read(m / "plan")
+        need(state(r)["state"] == "running" and digest(plan) == q["live"], "stream not active")
+        return acknowledge(r, plan, q)
     if op == "salvage":
         with lock(m / "lock"):
             proof = read(m / "start") if (m / "start").exists() else None
@@ -985,7 +1126,7 @@ def dispatch(c, q):
                     "only unstarted card assignment can change",
                     "CONFLICT",
                 )
-            for k in p["executable"]:
+            for k in [] if p.get("direct") else p["executable"]:
                 (safe(r / "files" / rel(k))).chmod(0o700)
             for k in p["cacheable"]:
                 f = safe(r / "files" / rel(k))

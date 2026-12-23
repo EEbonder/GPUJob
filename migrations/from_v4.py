@@ -55,7 +55,10 @@ def build(args):
             cwd=t.get("cwd", "."),
         )
         why = []
-        for k in ("checkpoint_streams", "publish", "logs_only", "result_root", "private_inputs"):
+        for k in ("checkpoint_streams", "publish"):
+            if t.get(k):
+                opts[k] = t[k]
+        for k in ("logs_only", "result_root", "private_inputs"):
             if t.get(k):
                 why.append("verify " + k + " before enabling")
         if t.get("reviewed_paths"):

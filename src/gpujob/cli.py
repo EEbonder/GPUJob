@@ -50,6 +50,7 @@ from scheduler import (
 
 
 import cluster
+import delivery
 
 
 def parser():
@@ -174,7 +175,11 @@ def parser():
     s.add_argument("--to", required=True)
     for cmd in ("show", "logs", "wait", "result", "cancel", "recover", "collect"):
         s = sub.add_parser(cmd)
-        s.add_argument("id", type=int, nargs="?" if cmd in ("result", "recover") else None)
+        s.add_argument(
+            "id",
+            type=lambda x: int(x) if x.isdigit() else x,
+            nargs="?" if cmd in ("result", "recover") else None,
+        )
         if cmd == "logs":
             s.add_argument("-f", "--follow", action="store_true")
             s.add_argument("-n", "--lines", type=int, default=40)
@@ -261,6 +266,8 @@ def detail(i):
             v[f] = read(d / f)
     if (d / "plan").exists():
         p = read(d / "plan")
+        if p.get("publish") or p.get("checkpoint_streams"):
+            v["live"] = str(delivery.live_base(p))
         v.update(
             physical=p["cards"],
             uuids=p["uuids"],
@@ -305,6 +312,8 @@ def inspect_nodes(a):
         try:
             z = rpc(n, "probe", gpu=True)
             for v in z["devices"]:
+                if "gpu_pool" in n and v["index"] not in n["gpu_pool"]:
+                    v["state"] = "restricted"
                 if (key, v["index"]) in busy and v["state"] == "idle":
                     v["state"] = "reserved"
             return dict(name=key, **z)
@@ -386,9 +395,10 @@ def run_cli(a):
         obj = toml(P(a.config).absolute()) if a.config else {}
         save_toml(p, dict(obj, name=a.name, source=str(root)))
         return dict(profile=str(p))
-    if cmd == "history":
-        f = CFG / "imported-history.json"
-        return read(f) if f.is_file() else []
+    if cmd == "history" or isinstance(getattr(a, "id", None), str):
+        import history
+
+        return history.query(a)
     if cmd in ("status", "doctor"):
         return inspect_nodes(a)
     if cmd in ("plan", "run"):
@@ -459,11 +469,9 @@ def run_cli(a):
             "PENDING",
         )
         z = read(d / "receipt")
-        path = dest / "files" / read(d / "plan")["outputs"][0]
-        if not path.exists():
-            path = dest / "files" if (dest / "files").exists() else dest
-        if (d / "recovery").exists() and read(d / "recovery").get("extra"):
-            path = dest / "files"
+        info = read(safe(dest / "delivery.json"))
+        path = safe(info["output"])
+        need(path.exists() or a.json, "result moved: " + str(path), "MISSING")
         if a.to:
             out = safe(P(a.to).absolute())
             need(not out.exists(), "export path exists", "CONFLICT")
@@ -472,7 +480,7 @@ def run_cli(a):
             for k, v in z["files"].items():
                 if k.startswith("files/"):
                     target = out / rel(k[6:])
-                    copy(dest / k, target)
+                    copy(delivery.locate(dest, k, info), target)
                     need(stamp(target) == v, "export mismatch", "CHECKSUM")
             path = out
         if a.path and not a.json:
@@ -481,7 +489,8 @@ def run_cli(a):
         return dict(
             id=a.id,
             path=str(path),
-            archive=str(dest),
+            receipt_dir=str(dest),
+            outputs=info["outputs"],
             state=a1["state"],
             clean=(d / "clean").exists(),
         )
@@ -576,6 +585,10 @@ def display(a, out):
             )
         for w in out["warnings"][:6]:
             print("Warning:", w, file=sys.stderr)
+        return
+    if a.cmd == "history" and all("ref" in r for r in out):
+        for r in out:
+            print(r["ref"], r["state"], r["project"], r.get("node", ""))
         return
     if a.cmd == "jobs":
         for r in out:

@@ -1,4 +1,4 @@
-# 安装与接入 GPUJob 5.1.0rc1
+# 安装与接入 GPUJob 5.2.0rc1
 
 请先阅读 [README](README.md) 和本文件，核对来源及随附校验值。使用现有用户权限。只访问指定节点及已授权项目，禁止修改系统服务、用户组、SSH 信任或既有环境。
 
@@ -6,24 +6,16 @@
 
 检查 `command -v gpujob`、`gpujob --version`、`python3 -V` 及 `command -v ssh tmux rsync findmnt`。控制端需要 Python 3.11+ 和 sqlite3。两端需要 Linux /proc、/usr/bin/python3 ≥3.7、/usr/bin/rsync 和 findmnt，GPU 作业需要可用的 nvidia-smi。先检查数据盘和 `df -hi`。已有可用版本应直接复用。版本冲突先核对 [升级说明](docs/upgrade.md)。
 
-下面三种方式任选一种。将 python3.11 替换为实际满足条件的解释器。工作目录为含 dist 的交付目录。
+优先使用已核验的源码和独立工具根。以下示例在源码目录执行。
 
 ```bash
-# 有 pip 和 venv 时优先私有安装，运行时无需激活管理 venv
-python3.11 -m venv "$HOME/.local/share/gpujob-cli-51"
-"$HOME/.local/share/gpujob-cli-51/bin/python" -m pip install --no-index --no-deps ./dist/gpujob-5.1.0rc1-py3-none-any.whl
-"$HOME/.local/share/gpujob-cli-51/bin/gpujob" --version
-
-# 或者在允许用户安装的解释器下
-python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.1.0rc1-py3-none-any.whl
-
-# 没有 pip 或环境受管理时，解压源码，直接执行安装器
-python3.11 -m zipfile -e ./GPUJob-5.1.0rc1.zip ./unpacked
-cd unpacked/GPUJob-5.1.0rc1
-python3.11 install.py --user
+python3.11 install.py --user --root "$HOME/tools/gpujob"
+export PATH="$HOME/.local/bin:$PATH"
+command -v gpujob
+gpujob --version
 ```
 
-禁止 --break-system-packages。缺少新版解释器时请用户提供已有 Python 绝对路径。源码安装器输出真实入口，默认 `~/.local/bin/gpujob`。与旧版并行用 `python3.11 install.py --user --name gpujob51`。后续始终用已经验证的绝对路径或同一个入口名。PATH 缺失可在当前 shell 执行 `export PATH="$HOME/.local/bin:$PATH"`。不要改全局 shell 配置。
+控制端解释器需要长期可用。不要修改系统 Python、用户登录文件或覆盖已有命令。已有并行队列应先按升级文档核对工作根、身份、未回收文件和历史 ID。安装器不会自动收编旧目录。离线 wheel 可供独立 venv 使用，其入口、配置及升级由调用方自行管理。不要与源码安装混用。
 
 ## 接入及授权
 
@@ -37,9 +29,9 @@ python3.11 install.py --user
 ## 可复制模板
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.1.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.2.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.1.0rc1 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.2.0rc1 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
@@ -52,3 +44,7 @@ python3.11 install.py --user
 
 请通过标准 CLI 完成发现、服务器登记、可选映射、环境检查、只读预检和获准的隔离验收。不得传整库、改动科研项目和用户环境或发起真实实验。需要新登录授权、系统安装、超预算、覆盖部署时先问。只询问实际缺项。最后给出可复制的命令、实际结果和清理回执、缓存占用、未验证项、回退及卸载方法。
 ```
+
+## 验收
+
+用工具根之外的隔离项目运行 examples/hello。核实 `gpujob result --last --path` 在项目内，metrics.json 可直接读取，并核对 `show ID --json` 的退出码和 clean。远端与本机需分别验证。不要用正式训练验收安装。跨版本历史先查 `gpujob history --json`。Skill 只复制 `skills/gpujob-training` 到用户级 `~/.agents/skills/`，先备份同名目录。

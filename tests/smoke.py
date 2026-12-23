@@ -66,10 +66,12 @@ with tempfile.TemporaryDirectory(prefix="gpujob-example-") as td:
     metrics = json.loads((verify(i) / "metrics.json").read_text())
     assert metrics["args"] == opts[5:] and metrics["weights"] == "best" and not metrics["other"]
     assert metrics["ngpus"] == 0 and metrics["port"] > 0
-    second = run("run", "--on", target, "--", "python", "-m", "train", "socket")["id"]
+    second = run(
+        "run", "--on", target, "--out", "outputs/socket", "--", "python", "-m", "train", "socket"
+    )["id"]
     verify(second)
-    outside = submit("--", "outside")
-    empty = submit("--", "empty")
+    outside = submit("--out", "outputs/other", "--", "outside")
+    empty = submit("--out", "outputs/empty", "--", "empty")
     for j, reason in [(outside, "EXTRA"), (empty, "EMPTY")]:
         info = run("wait", j, code=5)
         assert info["state"] == "held" and info["code"] == reason and "clean" not in info
@@ -78,9 +80,10 @@ with tempfile.TemporaryDirectory(prefix="gpujob-example-") as td:
     assert (saved / "files/unexpected.pt").read_bytes() == b"important result"
     run("recover", outside, "--add", "unexpected.pt")
     run("recover", empty, "--accept-empty")
-    assert (verify(outside) / "unexpected.pt").read_bytes() == b"important result"
+    assert verify(outside) == root / "outputs/other"
+    assert (root / "unexpected.pt").read_bytes() == b"important result"
     verify(empty)
-    bad = submit("--", "fail")
+    bad = submit("--out", "outputs/bad", "--", "fail")
     info = run("wait", bad, code=5)
     assert info["ended"]["exit_code"] == 17 and info["clean"]["state"] == "absent"
     assert (

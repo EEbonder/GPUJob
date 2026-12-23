@@ -30,7 +30,10 @@ from worker import (
 PROGRAM = os.environ.get("GPUJOB_PROGRAM", "gpujob")
 CFG = P(os.environ.get("GPUJOB_CONFIG", P.home() / ".config" / PROGRAM)).absolute()
 BIN = P(os.environ.get("GPUJOB_BIN", P.home() / ".local/bin" / PROGRAM))
-VERSION = "5.1.0rc1"
+VERSION = "5.2.0rc1"
+ROOT = P(os.environ["GPUJOB_ROOT"]) if "GPUJOB_ROOT" in os.environ else None
+DEFAULT_WORK = ROOT / "runtime" if ROOT else P.home() / (PROGRAM + "-work")
+LOG = ROOT / "logs/service.log" if ROOT else CFG / "service.log"
 
 
 def name(k):

@@ -23,6 +23,8 @@ First run `gpujob show 7 --json` and `gpujob logs 7`. Use the actual numeric ID.
 | INTERRUPTED | Check the remote process and identity. The supervisor cannot be proved alive. No automatic re-execution or training resume. Export only after the job is quiescent. |
 | EXTRA_ROOT / scratch artifacts | Use workspace-relative paths with `gpujob rescue 7 tmp/model.pt --to ./rescue-7`. Inspect other retained contents. There is no force-delete command. |
 
-`rescue` requires a held or interrupted job and a new destination outside the controller workspace. It verifies copies and retains the source. Metadata is excluded. Manual confirmation of an empty directory does not waive unknown files. A normal returned job has a receipt, an archive path and `clean.state=absent`. A verified failed or cancelled job can have recoverable outputs. A cancelled queued job that never launched has no execution receipt.
+`rescue` requires a held or interrupted job and a new destination outside the controller workspace. It verifies copies and retains the source. Metadata is excluded. Manual confirmation of an empty directory does not waive unknown files. A normal returned job has a receipt, a project path and `clean.state=absent`. A verified failed or cancelled job can have recoverable outputs. A cancelled queued job that never launched has no execution receipt.
 
 For a real training resume, check the training code's own checkpoint protocol, the selected checkpoint and the scientific parameters. Request a new run with explicit resume arguments only when authorized. Never restart a job only because SSH failed.
+
+For output conflicts, preserve the workspace and inspect the original project file. Resolve ownership before moving anything. Retry with `gpujob recover ID` after the collision is resolved. The verified return location is recorded in delivery.json. A local script executes directly and may overwrite its own outputs. Choose a new run directory before starting it.

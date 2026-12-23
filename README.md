@@ -1,4 +1,4 @@
-# GPUJob 5.1.0rc1
+# GPUJob 5.2.0rc1
 
 从一台 Linux 主机把脚本发到另一台 GPU 服务器。每个作业只占一台机器。使用普通账号、SSH 和用户级队列，支持指定卡、等待任意空闲卡、回收结果与故障保留。
 
@@ -12,19 +12,39 @@ export PATH="$HOME/.local/bin:$PATH"
 
 gpujob discover
 gpujob add worker -y
-(cd examples/hello && gpujob run hello.py --on worker:cpu --wait)
+demo=$(mktemp -d "$HOME/gpujob-demo.XXXXXX")
+cp examples/hello/{hello.py,gpujob.toml} "$demo/"
+(cd "$demo" && gpujob run hello.py --on worker:cpu --wait && cat outputs/metrics.json)
 ```
 
-看到 Hello GPUJob 和 success 即可。`discover` 可省略，`-y` 跳过可选向导。服务器只需添加一次。目录里有同名旧版请先看[并行升级](docs/upgrade.md)。完整步骤见[中文手册](docs/guide.zh-CN.md)。
+看到 Hello GPUJob 和 success 即可。`discover` 可省略，`-y` 跳过可选向导。服务器只需添加一次。目录里有同名旧版请先看[升级与迁移](docs/upgrade.md)。完整步骤见[中文手册](docs/guide.zh-CN.md)。
+
+## 一次安装，一个入口
+
+默认根为 `~/.local/share/gpujob`。可在首次安装时用 `python3.11 install.py --user --root "$HOME/tools/gpujob"` 指定独立根。源码可放在根内的 `repo/`。更新只替换 `app/`，没有按版本增长的部署目录。将项目放在工具根之外。已有部署请先查 `gpujob service status` 并阅读[升级与回退](docs/upgrade.md)。
+
+本机普通任务在原始项目执行，文件写入行为由脚本决定。远程任务把声明的输出直接交还主机项目。默认目录是 `outputs/`，可通过 TOML 或 `--out` 声明其他目录。脚本应写入 `GPUJOB_OUTPUT` 或同一个明确的路径。重跑时请指定新目录。不同内容不会覆盖旧文件，冲突时保留远端。`gpujob result 1 --path` 返回项目路径。`--to` 只用于显式导出副本。
+
+```bash
+gpujob --version
+gpujob servers
+gpujob status
+gpujob plan train.py --on worker:auto:4
+gpujob run train.py --on worker:auto:4
+gpujob jobs
+gpujob logs 1 -f
+gpujob result 1
+gpujob history
+```
 
 ## 让 Agent 操作
 
 将本地发行包和 [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) 提供给 Agent，复制下面的请求。普通用户不需要安装 Skill。Agent 使用同一套 CLI 和登记。
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.1.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.2.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.1.0rc1 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.2.0rc1 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
@@ -64,7 +84,7 @@ gpujob run infer.py --on worker:1 -- --image /data/photos/a.jpg
 Use a verified **local** release. No public package is assumed. From the directory containing dist, with an available user site and pip, use
 
 ```bash
-python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.1.0rc1-py3-none-any.whl
+python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.2.0rc1-py3-none-any.whl
 ```
 
 Use [the installation guide](INSTALL_FOR_AGENT.md) for a private venv, missing pip, a managed Python installation or an existing command. [Shared inputs and environments](docs/guide.zh-CN.md) · [TOML examples](docs/projects.md) · [Troubleshooting](docs/recovery.md) · [Architecture](docs/design.md) · [Release notes](CHANGELOG.md) · [Release checklist](docs/release.md).

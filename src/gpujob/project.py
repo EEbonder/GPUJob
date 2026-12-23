@@ -7,8 +7,8 @@ import re
 import shlex
 import time
 from pathlib import Path as P
-from worker import stamp, Problem, declared, need, read, rel, safe, signature, walk
-from config import CFG, name, nodes, registry, resource, rpc, settings, toml, work
+from worker import mount, stamp, Problem, declared, need, read, rel, safe, signature, walk
+from config import ROOT, CFG, name, nodes, registry, resource, rpc, settings, toml, work
 
 SKIP = {
     ".git",
@@ -132,7 +132,15 @@ def resolve(entry, argv):
         safe(root).is_dir() and root != P.home() and len(root.parts) >= 3,
         "choose a project directory",
     )
-    for private in (CFG, work(), P.home() / ".ssh", P.home() / ".codex", P.home() / ".config"):
+    managed = [ROOT / x for x in ("app", "bin", "backups", "logs", "runtime")] if ROOT else []
+    for private in (
+        *managed,
+        CFG,
+        work(),
+        P.home() / ".ssh",
+        P.home() / ".codex",
+        P.home() / ".config",
+    ):
         need(
             root != private and root not in private.parents and private not in root.parents,
             "project overlaps private state",
@@ -209,6 +217,7 @@ def discover(root, outputs, include, only, exclude=(), protected=()):
             return
         if not explicit and (
             p.name in SKIP
+            or p.name.startswith((".gpujob-partial-", ".gpujob-live"))
             or p.name.endswith(EXT)
             or any(fnmatch.fnmatchcase(k if "/" in pat else p.name, pat) for pat in ignore)
         ):
@@ -271,6 +280,30 @@ def build(a):
         isinstance(outputs, list) and outputs and len(outputs) == len(set(outputs)),
         "outputs must be a non-empty list",
     )
+    dests = {}
+    for i, raw in enumerate(outputs):
+        dest = safe(root / P(raw))
+        need(not dest.exists() or dest.is_dir(), "output must be a directory")
+        need(not sensitive(str(dest)), "unsafe destination")
+        need(
+            dest != root and dest not in root.parents and len(dest.parts) >= 3,
+            "unsafe destination",
+        )
+        need(
+            not any(
+                dest == P(v["path"]) or P(v["path"]) in dest.parents or dest in P(v["path"]).parents
+                for v in dests.values()
+            ),
+            "overlapping outputs",
+        )
+        k = (
+            rel(str(dest.relative_to(root)))
+            if root in dest.parents
+            else "gpujob-external-" + str(i)
+        )
+        need(k not in dests, "output collision")
+        dests[k] = dict(path=str(dest), mount=mount(dest))
+    outputs = list(dests)
     for k in outputs:
         need(not sensitive(rel(k)) and k != ".git" and not k.startswith(".git/"), "unsafe output")
         if (root / k).exists():
@@ -289,6 +322,22 @@ def build(a):
         for x in registry("resources").values()
         if settings()["local"] in x["locations"]
     )
+    for dst in dests.values():
+        path = P(dst["path"])
+        for block in [
+            *protected,
+            CFG,
+            work(),
+            P.home() / ".ssh",
+            P.home() / ".config",
+            P.home() / ".codex",
+            *([ROOT] if ROOT else []),
+        ]:
+            need(
+                path != block and block not in path.parents and path not in block.parents,
+                "protected output " + str(path),
+                "PATH",
+            )
     source, extras, exe, warnings = discover(
         root, outputs, include, opts.get("only"), a.exclude, protected
     )
@@ -341,12 +390,24 @@ def build(a):
     wd = opts.get("cwd", ".")
     need(wd == "." or any(k.startswith(rel(wd) + "/") for k in source), "cwd not in source tree")
     required = [rel(k) for k in opts.get("required", [])]
+    streams = opts.get("checkpoint_streams", {})
+    markers = opts.get("publish", [])
+    need(
+        isinstance(streams, dict)
+        and all(name(k) and type(v) is int and v > 0 for k, v in streams.items()),
+        "invalid checkpoint_streams",
+    )
+    need(isinstance(markers, list) and all(rel(k) for k in markers), "invalid publish")
     spec = dict(
+        checkpoint_streams=streams,
+        publish=markers,
         argv=cmd,
         launcher=launch,
         env=variables,
         resources={},
         outputs=outputs,
+        destinations=dests,
+        source_mount=mount(root),
         executable=exe,
         strict=a.verify == "strict",
         cwd=wd,
@@ -388,6 +449,7 @@ def build(a):
         for key in extras
     }
     return dict(
+        direct_inputs={k: v["path"] for k, v in opts.get("inputs", {}).items()},
         code_fingerprints=fingerprints,
         categories=categories,
         routing=routing,
@@ -459,6 +521,7 @@ def candidate(data, reserved, strict_check=False):
                 v["index"]
                 for v in dev
                 if v["state"] != "restricted"
+                and ("gpu_pool" not in node or v["index"] in node["gpu_pool"])
                 and (mask is None or str(v["index"]) in mask or v["uuid"] in mask)
             ]
             need(
@@ -479,6 +542,24 @@ def candidate(data, reserved, strict_check=False):
                 resources={k: resource(v, key) for k, v in data["bindings"].items()},
             )
             sources = mappings.resolve(data, node, spec) if "routing" in data else {}
+            if (
+                not node["ssh"]
+                and not spec.get("image")
+                and data.get("source")
+                and "destinations" in spec
+            ):
+                spec.update(
+                    direct=data["source"],
+                    direct_inputs=data["direct_inputs"],
+                    direct_sources={
+                        data["external"].get(k, str(P(data["source"]) / k)): s
+                        for k, s in data["files"].items()
+                    },
+                )
+                if "route" in spec:
+                    spec["route"]["configs"] = {}
+                    spec["argv"] = data["spec"]["argv"]
+                    spec["env"] = data["spec"]["env"]
             for x in spec["resources"].values():
                 rpc(node, "resource_probe", resource=dict(path=x["path"], mount=x["mount"]))
                 if strict_check:

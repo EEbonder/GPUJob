@@ -21,3 +21,9 @@ JSON 看 schema、ok、data 或 error.code / message / next。plan 看 environme
 断线后用 `gpujob recover` 恢复调度，`gpujob collect 7` 重试回收。遇到 EXTRA 先核对产物，再 `gpujob recover 7 --add extra.pt`。EMPTY 仅在确认无遗漏后 `gpujob recover 7 --accept-empty`。可对保留的已结束作业用 `gpujob rescue 7 files/outputs --to ./rescue-7`。挂载、身份、校验、分片、启动不确定或原始环境异常必须停下排查，不强删、不重跑。缓存清理先 `gpujob env prune worker FINGERPRINT` 预览，明确授权再加 `--apply`。
 
 更新时先备份同名目录，验证工具版本和新会话发现。卸载将自己的 Skill 移出搜索目录并恢复备份。不得替换其他 Skill 或无关指令。
+
+## 统一入口和项目结果
+
+`gpujob jobs --all --json` 查现行队列。`gpujob history --json` 查迁移记录。`gpujob show v50:1 --json`、`gpujob logs v51:1`、`gpujob result v4:j... --path` 接受只读历史引用，使用实际 ref。不同版本编号不可互换。
+
+`gpujob result 7 --path` 是主机项目路径。`--to` 只在明确需要额外导出副本时用。回执目录里的 delivery.json 保存逐文件位置。对同名不同内容先核实旧文件归属，未获授权不挪动旧文件。通过 rescue 另存后按需 recover，检查远端状态再宣告完成。升级后核对 servers、doctor、环境、预检及独立会话。
