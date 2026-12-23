@@ -389,7 +389,7 @@ def wizard(key=None):
     return save(name, node + ":" + path, None, False)
 
 
-def save(alias, target, src, replace):
+def save(alias, target, src, replace, expected=None):
     key, _, py = target.partition(":")
     key = c.node_key(key)
     need(key in c.nodes() and py.startswith("/"), "expected NODE:/absolute/python", "ENV")
@@ -398,15 +398,37 @@ def save(alias, target, src, replace):
         src = alias
         alias = P(alias).parent.parent.name
     file = c.CFG / "env" / (c.name(alias) + ".toml")
-    obj = c.toml(file) if file.exists() else {}
+    before = c.toml(file) if file.exists() else {}
+    need(expected is None or before == expected, "mapping changed", "CONFLICT")
+    obj = before.copy()
     obj.setdefault(local, src or activation()[0])
     need(replace or key not in obj or obj[key] == py, "mapping exists; pass --replace", "CONFLICT")
     if src:
+        need(
+            replace or local not in before or before[local] == src,
+            "local mapping exists; pass --replace",
+            "CONFLICT",
+        )
         obj[local] = src
     obj[key] = py
-    verified = {k: brief(c.rpc(c.nodes()[k], "env_inspect", python=v)) for k, v in obj.items()}
-    c.save_toml(file, obj, True)
+    ns = c.nodes()
+    verified = {k: brief(c.rpc(ns[k], "env_inspect", python=obj[k])) for k in sorted({local, key})}
+    with lock(c.CFG / "env.lock", True):
+        need((c.toml(file) if file.exists() else {}) == before, "mapping changed", "CONFLICT")
+        c.save_toml(file, obj, True)
     return dict(name=alias, validated=verified)
+
+
+def choice_path(node, entry):
+    from project import resolve
+
+    base, opts, _, _ = resolve(entry, [] if entry else ["python"])
+    return selection.memory_file(dict(root=str(base)), node, opts.get("_script") or entry or "*")
+
+
+def remembered(node, entry):
+    path = choice_path(c.nodes()[node], entry)
+    return selection.read(safe(path)) if path.exists() else {}
 
 
 def operate(a):
@@ -427,11 +449,13 @@ def operate(a):
         c.save_toml(c.CFG / "env-roots" / (key + ".toml"), dict(paths=roots), True)
         return dict(node=key, roots=roots)
     if op == "forget":
-        base, opts, _, _ = resolve(a.entry, [] if a.entry else ["python"])
-        path = selection.memory_file(dict(root=str(base)), n, opts.get("_script") or a.entry or "*")
-        if not path.exists():
-            return dict(forgotten=False)
-        safe(path).unlink()
+        path = choice_path(n, a.entry)
+        with lock(c.CFG / "env.lock", True):
+            if not path.exists():
+                return dict(forgotten=False)
+            if hasattr(a, "expected"):
+                need(selection.read(safe(path)) == a.expected, "choice changed", "CONFLICT")
+            safe(path).unlink()
         return dict(forgotten=True)
     if op in ("info", "remember"):
         need(a.target, "provide NODE and ENV")
@@ -457,7 +481,9 @@ def operate(a):
     if op == "info" and ctx.get("ready") and ctx.get("probe_keys"):
         selection.record_probe(n, ctx)
     if op == "remember":
-        result["saved"] = selection.remember(n, f, ctx, "entry" if a.entry else "project")
+        result["saved"] = selection.remember(
+            n, f, ctx, "entry" if a.entry else "project", getattr(a, "expected", None)
+        )
     return result
 
 
@@ -489,11 +515,16 @@ def cli(a):
         return save(a.name, a.target, a.local, a.replace)
     if op == "unmap":
         file = c.CFG / "env" / (c.name(a.name) + ".toml")
-        obj = c.toml(file)
-        need(a.target in obj, "env unmap NAME NODE", "MISSING")
-        del obj[a.target]
-        c.save_toml(file, obj, True)
-        return obj
+        with lock(c.CFG / "env.lock", True):
+            obj = c.toml(file)
+            need(obj == getattr(a, "expected", obj), "mapping changed", "CONFLICT")
+            need(a.target in obj, "env unmap NAME NODE", "MISSING")
+            del obj[a.target]
+            if obj:
+                c.save_toml(file, obj, True)
+            else:
+                file.unlink()
+            return obj
     if op == "check":
         return {
             k: brief(c.rpc(c.nodes()[k], "env_inspect", python=v))

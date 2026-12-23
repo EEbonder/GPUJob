@@ -1,4 +1,50 @@
-# GPUJob 5.3.0rc3 使用手册
+# GPUJob 5.3.0rc4 使用手册
+
+## 键盘设置
+
+SSH 登录控制端，在项目根输入 `gpujob config`。首页仅统计本地登记，不能据此判断服务器当前在线或数据内容相同。设置界面不会提交作业、安装业务依赖、构建镜像或上传数据集。日常操作仍可完全使用 CLI。
+
+| 设置 | 用法和范围 |
+| --- | --- |
+| 语言 | 自动、简体中文、English。自动按 LC_ALL、LC_MESSAGES、LANG 选择，未知回退英文。只影响当前用户的设置菜单。 |
+| 服务器 | 从 SSH 别名选择或手输，支持选择已有 SSH 配置。检查目标账号、节点名与两端专用工作根后确认。添加会在选定节点初始化受管执行器。连接测试需主动发起。有在途或待回收作业时不能解除登记，解除不会删除服务器文件。 |
+| Python 环境 | 先选节点，浏览静态候选，按名称或路径筛选，或输入解释器绝对路径验证。区分缓存、静态发现、可信和上次验证时间。选择环境映射用于多个项目，记忆仅关联项目或入口。可单独检查、忘记或解除映射。不会追加信任根。 |
+| 公共资源映射 | 输入名称、本机根，选择节点并输入目标根。保存仅检查路径、权限和卷。后续可主动抽样或选择清单，两者都要读文件计算摘要。未持久记录的核验状态显示未知。解除只改登记。 |
+| 环境变量 | 只设置当前项目的业务进程变量。先确认项目根。输入不回显，确认页核对允许的值再保存。任务或脚本显式值优先，其次为当前用户的项目覆盖，最后是项目 vars。清除覆盖后恢复下层值。 |
+| 运行偏好 | 用户默认忙时排队或快速失败。运行超时范围 0–2147483647 秒，0 不限。CLI 明确提供的值优先，其次为任务、项目、用户偏好、内置默认。不会改变已提交的作业。`wait --timeout` 只限制客户端等待时间。 |
+
+↑↓ 移动，Enter 打开或确认。长列表直接打字筛选，? 查看完整内容，Esc 清除搜索、退出编辑或逐级返回。首页按 Esc 或 q 退出。编辑时 q 是普通字符，退格删除，Ctrl+U 清空，支持本机路径 Tab 补全。单项立即保存，多字段先预览再确认。解除登记默认取消。Ctrl+C 或断线会丢弃未提交编辑，之前确认过的设置保留。若远程初始化回执不确定，先核对 `gpujob servers` 和 `gpujob doctor worker`，不要换名字或另建根重试。
+
+建议使用 80×24 或更大终端。过窄、TERM=dumb、没有方向键能力或 curses 时使用数字模式。输入编号回车，0 返回，/文字 筛选，编辑中输入 /back 取消。内容过长可滚动查看。设置界面不依赖颜色。
+
+### 等效非交互命令
+
+```bash
+gpujob config --json
+gpujob config get --entry train.py --json
+gpujob config set language zh-CN
+gpujob config set on_busy fail
+gpujob config set timeout 3600
+gpujob config unset timeout
+gpujob config set vars.OMP_NUM_THREADS 4 --project .
+gpujob config get vars.OMP_NUM_THREADS --project . --json
+gpujob config unset vars.OMP_NUM_THREADS --project .
+gpujob env list worker
+gpujob env info worker vlm-train
+gpujob env remember worker vlm-train --entry train.py
+gpujob env forget worker --entry train.py
+gpujob map add photos /data/photos worker:/mnt/photos
+gpujob map check photos --node worker
+gpujob map check photos --node worker --sample 3
+gpujob map check photos --node worker --manifest files.txt
+gpujob plan train.py --on worker:cpu --json
+```
+
+`config` 无操作参数时，在 CI、管道、重定向、`--no-input` 和 `--json` 下只返回本地摘要。明确的 set、unset 也支持 --json。项目按外部登记、gpujob.toml 或 Git 根识别。只有零散脚本时，应从真实项目目录用 `--project .` 明确范围。工具安装根、私有配置区和 HOME 不能作为项目。覆盖项目显式定义的同名变量需要 `--replace`。切换项目后，变量随规范化根路径隔离。用户偏好与项目覆盖都放在私有配置根中的 preferences.toml。
+
+值按字面传递，命令行含空格、美元符或通配符时请用单引号。可设 OMP_NUM_THREADS、MKL_NUM_THREADS 或 WANDB_MODE。不要输入任何凭据。含 TOKEN 的名称（包括 TOKENIZERS_PARALLELISM）、调度器或加载器管理的名称、与资源绑定重名的变量及可识别的敏感值会被拒绝。识别规则不能判断任意文本是否为秘密。
+
+`plan --json` 的 policy、timeout、vars 是本次任务的生效值，decisions 显示来源。环境选择、数据路径替换、声明输出和空结果保护沿用下文的约定。
 
 ## 结果由项目管理
 

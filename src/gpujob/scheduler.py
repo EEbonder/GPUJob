@@ -7,6 +7,7 @@ import delivery
 import fcntl
 import json
 import os
+import preferences
 import re
 import secrets
 import shlex
@@ -151,6 +152,8 @@ def summary(data, sel, ident=None):
         available=sel["available"],
         busy=sel["busy"],
         policy=data["busy"],
+        timeout=s["timeout"],
+        vars=preferences.public_vars({**s["env"], **s.get("literal_vars", {})}),
         env=data["env"],
         python=s["python"],
         launcher=s["launcher"],

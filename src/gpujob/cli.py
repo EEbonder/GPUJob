@@ -61,6 +61,19 @@ def parser():
     p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--json", action="store_true", help="JSON result or JSON Lines for logs -f")
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser(
+        "config",
+        help="Settings / 设置",
+        description="Settings / 设置 · language (auto, zh-CN, en), on_busy (queue, fail), timeout (0..2147483647 s), vars.NAME",
+        epilog="config set on_busy fail · config unset timeout · config get --json · 仅终端打开菜单，非交互只读 / Interactive menu in a TTY, otherwise read-only by default.",
+    )
+    s.add_argument("op", nargs="?", choices=["get", "set", "unset"])
+    s.add_argument("key", nargs="?", help="Setting / 设置项")
+    s.add_argument("value", nargs="?", help="New value / 新值")
+    s.add_argument("--project", metavar="DIR", help="Explicit project / 显式选择项目目录")
+    s.add_argument("--entry", help="Query script or task / 查询脚本或任务")
+    s.add_argument("--replace", action="store_true", help="Confirm variable override / 确认覆盖项目变量")
+    s.add_argument("--no-input", action="store_true", help="Local summary / 只读本地摘要")
     s = sub.add_parser("discover")
     s.add_argument("--ssh-config", default="")
     s.add_argument("--check")
@@ -383,6 +396,10 @@ def inspect_nodes(a):
 
 def run_cli(a):
     cmd = a.cmd
+    if cmd == "config":
+        import preferences
+
+        return preferences.command(a)
     if cmd == "discover":
         return cluster.discover(a)
     if cmd == "add":
@@ -434,7 +451,9 @@ def run_cli(a):
             return {k: v["source"] for k, v in registry("projects").items()}
         p = CFG / "projects" / (name(a.name) + ".toml")
         if a.op == "show":
-            return toml(p)
+            import preferences
+
+            return preferences.public_profile(toml(p))
         if a.op == "remove":
             backup = CFG / "removed"
             backup.mkdir(exist_ok=True)
@@ -448,6 +467,11 @@ def run_cli(a):
             "CONFLICT",
         )
         obj = toml(P(a.config).absolute()) if a.config else {}
+        import preferences
+
+        for section in preferences.sections(obj):
+            for k, v in section.get("vars", {}).items():
+                preferences.variable(k, v, section.get("resources", {}))
         save_toml(p, dict(obj, name=a.name, source=str(root)))
         return dict(profile=str(p))
     if cmd == "history" or isinstance(getattr(a, "id", None), str):
@@ -654,6 +678,14 @@ def display(a, out):
             flush=True,
         )
         if "id" not in out:
+            print(
+                "Policy",
+                out["policy"],
+                "· timeout",
+                out["timeout"],
+                "s · vars",
+                ", ".join(out["vars"]) or "-",
+            )
             print("Source", out["source_files"], "files,", out["source_bytes"], "bytes")
         if out.get("environment"):
             e = out["environment"]
@@ -829,6 +861,9 @@ def main():
             )
             else hint(code)
         )
+        if any(arg == "config" for arg in front[:2]):
+            message = "".join(ch if ch.isprintable() else " " for ch in message)
+            action = PROGRAM + " config --help"
         action = getattr(e, "next", action)
         if js:
             print(

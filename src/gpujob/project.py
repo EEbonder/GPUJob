@@ -1,5 +1,6 @@
 """Direct scripts, argv and named tasks use the same manifest."""
 import environments
+import preferences
 import mappings
 import fnmatch, shutil
 import os
@@ -94,7 +95,7 @@ def targets(expr):
     return n, len(cards), cards
 
 
-def resolve(entry, argv):
+def locate(entry):
     cwd = P.cwd()
     configs = registry("projects")
     profile = None
@@ -115,6 +116,7 @@ def resolve(entry, argv):
         if (d / ".git").exists():
             boundary = d
             break
+    known = profile is not None or (boundary / ".git").exists()
     if profile is None:
         root = boundary
         profile = {}
@@ -128,6 +130,13 @@ def resolve(entry, argv):
         key, entry = entry.split("/", 1)
         profile = configs[key]
         root = P(profile["source"])
+        known = True
+    return root, profile, entry, known
+
+
+def resolve(entry, argv):
+    cwd = P.cwd()
+    root, profile, entry, _ = locate(entry)
     need(
         safe(root).is_dir() and root != P.home() and len(root.parts) >= 3,
         "choose a project directory",
@@ -148,6 +157,7 @@ def resolve(entry, argv):
         )
     tasks = profile.get("tasks", {})
     opt = {k: v for k, v in profile.items() if k not in ("tasks", "scripts", "source")}
+    layer = {}
     if not entry and argv:
         opt.setdefault("cwd", str(cwd.relative_to(root)))
         launch = "argv"
@@ -157,7 +167,8 @@ def resolve(entry, argv):
             entry = profile.get("default") or (next(iter(tasks)) if len(tasks) == 1 else None)
         need(entry, "provide a script, a named task, or -- COMMAND")
         if entry in tasks and not entry.endswith((".py", ".sh")):
-            opt.update(tasks[entry])
+            layer = tasks[entry]
+            opt.update(layer)
             cmd = opt["command"] + argv
             launch = opt.get("launcher", "argv")
         else:
@@ -168,7 +179,8 @@ def resolve(entry, argv):
                 "PATH",
             )
             k = rel(str(p.relative_to(root)))
-            opt.update(profile.get("scripts", {}).get(k, {}))
+            layer = profile.get("scripts", {}).get(k, {})
+            opt.update(layer)
             launch = opt.get("launcher", {"py": "python", "sh": "bash"}.get(p.suffix[1:], "argv"))
             opt.setdefault("cwd", str(cwd.relative_to(root)))
             script = os.path.relpath(p, root / opt["cwd"])
@@ -182,6 +194,7 @@ def resolve(entry, argv):
         not re.search(r"(?i)--(password|api[-_]key|token|secret)(?:=| |$)", " ".join(cmd)),
         "do not pass credentials",
     )
+    opt["_profile"], opt["_entry"] = profile, layer
     return root, opt, cmd, launch
 
 
@@ -268,8 +281,10 @@ def build(a):
     need(not opts.get("review"), opts.get("review", ""), "REVIEW")
     if a.launcher:
         launch = a.launcher
-    busy = a.busy or opts.get("on_busy", "queue")
-    need(busy in ("queue", "fail"), "on_busy must be queue or fail")
+    options = preferences.effective(
+        preferences.load(), root, opts["_profile"], opts["_entry"], a.busy
+    )
+    busy = options["on_busy"]
     need(launch in ("argv", "python", "torchrun", "bash"), "invalid launcher")
     need(not a.launcher or a.entry, "use --launcher with a script or named task")
     expr = a.on or opts.get("on", settings()["local"] + ":cpu")
@@ -381,17 +396,10 @@ def build(a):
             extras.add(dst)
 
     bindings = opts.get("resources", {})
-    variables = opts.get("vars", {})
-    for k in list(bindings) + list(variables):
-        need(
-            re.fullmatch(r"[A-Z_][A-Z0-9_]*", k)
-            and not re.search(
-                "SECRET|TOKEN|PASS|KEY|CREDENTIAL|CUDA_VISIBLE|^LD_PRELOAD|^BASH_ENV|^GPUJOB_|^MASTER_",
-                k,
-            ),
-            "reserved or sensitive variable",
-        )
-    need(not set(bindings) & set(variables), "duplicate variable")
+    for k in bindings:
+        preferences.variable(k)
+    literals = {k for k, src in options["var_sources"].items() if src == "override"}
+    variables = {k: v for k, v in options["vars"].items() if k not in literals}
     wd = opts.get("cwd", ".")
     need(wd == "." or any(k.startswith(rel(wd) + "/") for k in source), "cwd not in source tree")
     required = [rel(k) for k in opts.get("required", [])]
@@ -409,6 +417,7 @@ def build(a):
         argv=cmd,
         launcher=launch,
         env=variables,
+        literal_vars={k: options["vars"][k] for k in sorted(literals)},
         resources={},
         outputs=outputs,
         destinations=dests,
@@ -420,7 +429,7 @@ def build(a):
         required=required,
         reserve=max(int(settings()["reserve_gib"]), int(opts.get("reserve_gib", 0))) * 2**30,
         peak=int(opts.get("peak_mib", 512)) * 2**20,
-        timeout=int(opts.get("timeout", 0)),
+        timeout=options["timeout"],
         cacheable=[k for k in source if k not in extras and source[k][2] <= 8 * 2**20],
     )
     need(spec["timeout"] >= 0 and spec["peak"] > 0, "invalid budget")
@@ -460,6 +469,9 @@ def build(a):
         routing=routing,
         runtime=environments.freeze(root, a, a.env or opts.get("env"), opts, launch, cmd),
         decisions=dict(
+            on_busy=options["sources"]["on_busy"],
+            timeout=options["sources"]["timeout"],
+            vars=options["var_sources"],
             target="cli" if a.on else "project" if opts.get("on") else "default",
             launcher="cli" if a.launcher else "project" if "launcher" in opts else "entry",
             outputs="cli" if a.out else "project" if opts.get("outputs") else "default",

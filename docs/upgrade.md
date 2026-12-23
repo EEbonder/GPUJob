@@ -8,6 +8,10 @@ cd "$ROOT/repo"
 python3.11 install.py --user --root "$ROOT"
 ```
 
+## 从 5.3.0rc3 升级设置界面
+
+先排空任务。新版本使用既有配置根，新增用户私有 preferences.toml，未设置时沿用原默认值。备份时包含该文件和 choices 目录。升级须同步受管执行器，确保项目覆盖的字面值可传到目标端。检查 `gpujob config --json` 后在 SSH 中打开 `gpujob config`。终端库缺失时可用数字菜单。旧版本忽略新偏好，回退时不要用旧库覆盖新任务或删除偏好。未确认 SSH 回执时先按原身份检查节点和工作根。
+
 ## 5.2 到 5.3
 
 现有节点、别名、资源、TOML、队列和历史编号继续使用。先确认 `gpujob env list` 与 `gpujob project list`。`config/env-roots` 保存受信任环境目录，`choices` 保存用户选择，`discovery` 是候选清单及上次验证记录。旧版不使用这些文件。无需迁移数据库。

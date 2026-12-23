@@ -25,3 +25,11 @@ Place `--json` before the program argument separator. Successful responses conta
 The client freezes activation and project constraints once. requirements.py reads bounded local manifests and direct imports. envscan.py inventories trusted locations without executing candidates. Only the selected interpreter runs a small isolated probe. selection.py resolves explicit requests, saved choices, mappings and viable existing environments. Plans never save choices. Submission records eligible nodes and their interpreter fingerprints. The scheduler checks them again and the worker verifies the selected interpreter before starting the child. An explicit preparation recipe is handled separately before GPU reservation. No framework import, device computation, user script execution or online resolver is needed for discovery.
 
 The monitor retains combined and separate streams for new jobs. Cross-stream ordering depends on buffering. Exit status and transport or collection errors remain distinct. A non-zero process exit does not trigger automatic repair or a new invocation.
+
+## 设置界面的维护入口
+
+以忙时策略为例，`cli.run_cli` 在工作根检查之前分派 `config`，`preferences.command` 只为交互终端延迟导入 `tui`。`terminal.Menu` 负责方向键、过滤、数字模式和回显。`tui.setting` 把选择交给 `preferences.change`，与 `config set on_busy` 共用同一校验、登记锁和 `config.save_toml`。增加或调整文字请改 `messages.TEXT` 中成对的英文和中文。
+
+`project.locate` 识别项目，`preferences.effective` 为界面和 `project.build` 解析优先级。`scheduler.submit` 冻结策略，`allocate` 使用已保存的 busy。服务不会因之后编辑偏好改变已受理任务。执行端只接收解析后的运行参数，不导入终端组件。
+
+排查时对比 `config --json`、`config get --entry train.py --json`、`plan train.py --json` 的来源字段。保存失败时检查用户配置根、preferences.toml、register.lock 和文件权限，冲突时重开核对。不要删除锁或手动清空文件。执行 `python3.11 -B -m unittest discover -s tests -p test_settings.py`，再在 80×24 与 TERM=dumb 下手动改值、取消并重开。

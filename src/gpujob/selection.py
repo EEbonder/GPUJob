@@ -4,7 +4,7 @@ from pathlib import Path as P
 import config as c
 import envscan as scan
 import requirements as req
-from worker import digest, read, safe, write, need, Problem
+from worker import digest, read, safe, write, need, Problem, lock
 
 
 def record_probe(node, ctx):
@@ -350,7 +350,7 @@ def native(n, f):
     )
 
 
-def remember(n, f, ctx, scope):
+def remember(n, f, ctx, scope, expected=None):
     entry = f["entry"] if scope == "entry" else "*"
     need(ctx.get("probe_keys") and ctx["ready"], "remember an existing interpreter only", "ENV")
     rec = dict(
@@ -366,8 +366,15 @@ def remember(n, f, ctx, scope):
         path=ctx["python"],
     )
     path = memory_file(f, n, entry)
-    path.parent.mkdir(exist_ok=True)
-    write(path, rec)
+    with lock(c.CFG / "env.lock", True):
+        if expected is not None:
+            need(
+                (read(safe(path)) if path.exists() else {}) == expected,
+                "choice changed",
+                "CONFLICT",
+            )
+        path.parent.mkdir(exist_ok=True)
+        write(path, rec)
     return rec
 
 

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import shlex
 import subprocess as sp
 import time
@@ -30,7 +31,7 @@ from worker import (
 PROGRAM = os.environ.get("GPUJOB_PROGRAM", "gpujob")
 CFG = P(os.environ.get("GPUJOB_CONFIG", P.home() / ".config" / PROGRAM)).absolute()
 BIN = P(os.environ.get("GPUJOB_BIN", P.home() / ".local/bin" / PROGRAM))
-VERSION = "5.3.0rc3"
+VERSION = "5.3.0rc4"
 ROOT = P(os.environ["GPUJOB_ROOT"]) if "GPUJOB_ROOT" in os.environ else None
 DEFAULT_WORK = ROOT / "runtime" if ROOT else P.home() / (PROGRAM + "-work")
 LOG = ROOT / "logs/service.log" if ROOT else CFG / "service.log"
@@ -53,8 +54,11 @@ def literal(x):
 
 
 def toml(p):
-    with safe(p).open("rb") as f:
-        return tomllib.load(f)
+    try:
+        with safe(p).open("rb") as f:
+            return tomllib.load(f)
+    except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+        raise Problem("CONFIG_INVALID", "invalid TOML: " + str(p)) from exc
 
 
 def save_toml(p, data, update=False):
@@ -77,9 +81,18 @@ def save_toml(p, data, update=False):
     s = "# GPUJob · per-user settings\n" + table(data)
     need(tomllib.loads(s) == data, "TOML roundtrip")
     tmp = p.parent / (".draft-" + secrets.token_hex(8))
-    tmp.write_text(s, encoding="utf8")
-    os.replace(str(tmp), str(p))
-    flushdir(p.parent)
+    safe(p)
+    mode = stat.S_IMODE(p.stat().st_mode) if p.exists() else 0o600
+    try:
+        with tmp.open("x", encoding="utf8") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(s)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+        flushdir(p.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def settings():
@@ -166,7 +179,20 @@ def rpc(n, op, **data):
     return transport(
         ssh(n) + [n["ssh"], "/usr/bin/python3", "-I", "-B", addr(n)],
         encoded(q),
-        25 if op in ("probe", "env_catalog", "env_root", "env_probe") else 14400,
+        25
+        if op
+        in (
+            "probe",
+            "env_catalog",
+            "env_root",
+            "env_probe",
+            "inventory",
+            "map_root",
+            "resource_probe",
+        )
+        else 60
+        if op == "env_inspect"
+        else 14400,
     )
 
 
@@ -236,57 +262,72 @@ def provision(alias, host, root, sshconf="", allow=False, update=False):
         sshconf = tmp["ssh_config"]
     tmp = dict(ssh=host, ssh_config=sshconf)
     cluster = cfg["cluster"] + "-" + alias
-    code = base64.b64encode((HERE / "worker.py").read_bytes()).decode()
-    scan = base64.b64encode((HERE / "envscan.py").read_bytes()).decode()
-    companion = base64.b64encode((HERE / "agentops.py").read_bytes()).decode()
-    # No command or path supplied by a job is evaluated by the login shell.
+    files = {
+        f: base64.b64encode((HERE / f).read_bytes()).decode()
+        for f in ("worker.py", "agentops.py", "envscan.py")
+    }
+    # Reuse the same identity checks on a lost reply. The "check" operation
+    # can only read a complete, matching installation and cannot initialize it.
     script = """import base64,sys,os,json
 from pathlib import Path as P
 os.umask(0o077)
-data=base64.b64decode(%r)
+files={f:base64.b64decode(data) for f,data in %r.items()}
 home=P.home()/'.local/share/gpujob-nodes'/%r
 ns=dict(__name__='bootstrap',__file__=str(home/'worker.py'))
-exec(compile(data,'worker.py','exec'),ns)
+exec(compile(files['worker.py'],'worker.py','exec'),ns)
 try:
  ns['safe'](home)
- if %r:
-  v=ns['read'](home/'node.json')
+ expected=%r
+ check=sys.argv[1:] == ['check']
+ if expected or check:
+  v=ns['read'](ns['safe'](home/'node.json'))
   ns['guard'](v)
-  ns['need'](ns['digest'](v)==%r,'node registration mismatch')
+  if check:
+   ns['need'](v['cluster']==home.name and P(v['work'])==P(%r).expanduser(),'unknown registration')
+   ns['need'](all(ns['safe'](home/f).read_bytes()==b for f,b in files.items()),'worker differs')
+  else:
+   ns['need'](ns['digest'](v)==expected,'node registration mismatch')
  else:
   ns['need'](not home.exists(),'node already registered')
-  v=ns['initialize'](%r,%r,%r)
+  v=ns['initialize'](%r,home.name,%r)
   home.mkdir(parents=True)
   ns['write'](home/'node.json',v)
- scan=home/'envscan.new'
- scan.write_bytes(base64.b64decode(%r))
- os.replace(str(scan),str(home/'envscan.py'))
- side=home/'agentops.new'
- side.write_bytes(base64.b64decode(%r))
- os.replace(str(side),str(home/'agentops.py'))
- agent=home/'worker.new'
- agent.write_bytes(data)
- os.replace(str(agent),str(home/'worker.py'))
+ if not check:
+  for f in ('envscan.py','agentops.py','worker.py'):
+   tmp=home/(f+'.new')
+   ns['safe'](tmp).write_bytes(files[f])
+   os.replace(str(tmp),str(home/f))
  print(json.dumps(dict(volume=v)))
 except Exception as e:
  print(json.dumps(dict(error=getattr(e,'code','SETUP'),message=str(e))))
 """ % (
-        code,
+        files,
         cluster,
-        update,
         expected,
         root,
-        cluster,
+        root,
         allow,
-        scan,
-        companion,
     )
-    v = transport(ssh(tmp) + [host, "/usr/bin/python3", "-I", "-B", "-"], script.encode(), 45)[
-        "volume"
-    ]
+    command = ssh(tmp) + [host, "/usr/bin/python3", "-I", "-B", "-"]
+    try:
+        v = transport(command, script.encode(), 45)["volume"]
+    except Problem as exc:
+        if update or exc.code != "LINK":
+            raise
+        try:
+            v = transport(command + ["check"], script.encode(), 25)["volume"]
+        except Problem:
+            raise exc
     n = dict(tmp, volume=v, name=alias)
     if not update:
-        save_toml(file, n)
+        with lock(CFG / "register.lock", True):
+            need(
+                settings()["cluster"] == cfg["cluster"]
+                and all(v["volume"]["host"] != n["volume"]["host"] for v in nodes().values()),
+                "node changed",
+                "CONFLICT",
+            )
+            save_toml(file, n)
     return n
 
 

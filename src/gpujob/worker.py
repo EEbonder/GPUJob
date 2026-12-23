@@ -516,6 +516,8 @@ def monitor(w, r, p, proof, port):
         WANDB_MODE="offline",
     )
     env.update(custom)
+    # Private project overrides are literal strings, never path or template expressions.
+    env.update(p.get("literal_vars", {}))
     for key in (
         "HOME",
         "HF_HOME",

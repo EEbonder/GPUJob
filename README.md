@@ -1,10 +1,10 @@
-# GPUJob 5.3.0rc3
+# GPUJob 5.3.0rc4
 
 GPUJob 为个人科研用户和小型实验室提供轻量级 GPU 任务调度。你可以在当前项目中通过 SSH 提交训练或推理脚本，复用目标 Linux 服务器上的 Python 环境，指定显卡或等待空闲卡。每个作业在一台机器上执行，支持单卡和多卡，无需 root。
 
 远端任务完成后，GPUJob 校验声明的输出并回传至原项目。回传失败时保留远端文件。程序报错时保留日志与退出码，不自动改参数或重跑。
 
-**当前候选版** `5.3.0rc3` · [中文版本记录](CHANGELOG.md) · [升级与回退](docs/upgrade.md) · [版本维护](docs/release.md)
+**当前候选版** `5.3.0rc4` · [中文版本记录](CHANGELOG.md) · [升级与回退](docs/upgrade.md) · [版本维护](docs/release.md)
 
 ## 直接使用目标机器上的 Python
 
@@ -22,6 +22,20 @@ gpujob run train.py --on worker:0-3 --env vlm-train --remember entry
 [第一次跑通](docs/quickstart.zh-CN.md) · [环境选择和错误处理](docs/environments.zh-CN.md)
 
 ## 自己操作
+
+已安装 GPUJob 时，在项目目录运行 `gpujob config`。用方向键和回车设置，Esc 返回，q 退出。以下是 SSH 会话中切换中文后的脱敏菜单。数量取决于本机登记。
+
+```text
+GPUJob 5.3.0rc4   设置
+> Language / 语言          简体中文
+  服务器                   已登记 2 项
+  Python 环境              已映射 0 项
+  公共资源映射             已登记 0 项
+  环境变量                 1 项变量
+  运行偏好                 快速失败 · 0 s
+```
+
+菜单中添加一次节点，确认项目输出目录后退出，在同一目录可用 `gpujob plan train.py --on worker:0` 预检。确认后用 `gpujob run train.py --on worker:0` 提交。指定的节点和显卡需有使用许可。详见[键盘设置和对应命令](docs/guide.zh-CN.md#键盘设置)。
 
 从已校验的**本地源码包**解压目录开始。假设 `worker` 是主机上已有的可信 SSH 别名。需要 Python 3.11+、tmux 和两端的 rsync、findmnt、系统 Python 3.7+。先确保非交互 SSH 可用和主机密钥已验证。
 
@@ -61,9 +75,9 @@ gpujob history
 将本地发行包和 [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) 提供给 Agent，复制下面的请求。普通用户不需要安装 Skill。Agent 使用同一套 CLI 和登记。
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc3。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc4。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.3.0rc3 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.3.0rc4 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
@@ -103,7 +117,7 @@ gpujob run infer.py --on worker:1 -- --image /data/photos/a.jpg
 Use a verified **local** release. No public package is assumed. From the directory containing dist, with an available user site and pip, use
 
 ```bash
-python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.3.0rc3-py3-none-any.whl
+python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.3.0rc4-py3-none-any.whl
 ```
 
 Use [the installation guide](INSTALL_FOR_AGENT.md) for a private venv, missing pip, a managed Python installation or an existing command. [Shared inputs and environments](docs/guide.zh-CN.md) · [TOML examples](docs/projects.md) · [Troubleshooting](docs/recovery.md) · [Architecture](docs/design.md) · [Release notes](CHANGELOG.md) · [Release checklist](docs/release.md).

@@ -13,24 +13,30 @@ def wizard(node=None):
     return add(name, src, [node + ":" + input("Peer directory: ").strip()])
 
 
-def add(name, src, targets):
+def add(name, src, targets, expected=None):
     name = c.name(name)
     need(src and targets, "map add NAME SOURCE NODE:DEST", "MISSING")
     file = c.CFG / "maps" / (name + ".toml")
     ns = c.nodes()
     local = c.settings()["local"]
+    checked = {}
+    for item in [local + ":" + src, *targets]:
+        node, sep, path = item.partition(":")
+        need(sep and node in ns and path.startswith("/"), "unknown node or relative root " + node)
+        from project import sensitive
+
+        need(not sensitive(path), "protected root", "PATH")
+        loc = c.rpc(ns[node], "map_root", path=path)
+        need(
+            node not in checked or loc == checked[node], "different binding for " + node, "CONFLICT"
+        )
+        checked[node] = loc
     with lock(c.CFG / "maps.lock", True):
         maps = c.registry("maps")
         x = maps.get(name, {})
-        for key in [local + ":" + src, *targets]:
-            node, sep, path = key.partition(":")
-            need(
-                sep and node in ns and path.startswith("/"), "unknown node or relative root " + node
-            )
-            from project import sensitive
-
-            need(not sensitive(path), "protected root", "PATH")
-            loc = c.rpc(ns[node], "map_root", path=path)
+        need(expected is None or x == expected, "mapping changed", "CONFLICT")
+        for node, loc in checked.items():
+            need(c.nodes().get(node) == ns[node], "node changed", "CONFLICT")
             need(node not in x or loc == x[node], "different binding for " + node, "CONFLICT")
             for other, locations in maps.items():
                 if name != other and node in locations:
@@ -98,6 +104,7 @@ def manage(a):
         return add(a.name, a.source, a.dest)
     name = c.name(a.name)
     x = maps[name]
+    need(x == getattr(a, "expected", x), "mapping changed", "CONFLICT")
     key = a.node
     need(key in x and key != c.settings()["local"], "choose mapped --node", "MISSING")
     if a.op == "remove":
@@ -107,6 +114,7 @@ def manage(a):
             need(not cluster.active(key), "jobs may reference this mapping", "BUSY")
             file = c.CFG / "maps" / (name + ".toml")
             x = c.toml(file)
+            need(x == getattr(a, "expected", maps[name]), "mapping changed", "CONFLICT")
             del x[key]
             if len(x) > 1:
                 c.save_toml(file, x, True)
@@ -276,6 +284,10 @@ def collect(root, opts, spec, a, source):
     for k, v in spec["env"].items():
         auto(v, k, bool(re.search(r"(_FILE|_PATH)$", k) and v.startswith("/")))
     for k in a.path_env:
+        import preferences
+
+        preferences.variable(k, os.environ.get(k, ""), spec.get("resources", {}))
+        need(k not in spec.get("literal_vars", {}), "duplicate variable", "VARIABLE")
         need(
             re.fullmatch("[A-Z][A-Z0-9_]*", k)
             and k in os.environ

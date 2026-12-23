@@ -19,3 +19,7 @@ command = ["python", "infer.py"]
 用 `gpujob project list --json` 按实际根目录匹配。已授权持久接入时，可在项目外创建临时 TOML 并用 `gpujob project add NAME --source "$PWD" --config /path/to/profile.toml` 登记。只做预检时不写登记。
 
 项目产物应放在工具根外。`gpujob plan train.py --on worker:auto:4 --out outputs/test1` 适用于写入 GPUJOB_OUTPUT 的程序。原脚本硬编码相对目录则声明一致的 --out。独立的绝对目录参数也应同时声明为 --out，勿假设脚本内部绝对路径会被重写。CPU 本机运行也能改动真实项目，先检查写入与覆盖规则。
+
+## 设置与作用范围
+
+在项目根执行 `gpujob config get --entry train.py --json`，检查 project、vars、var_sources、on_busy、timeout 和 sources。未明确项目时先定位项目，再用 `--project DIR`。`gpujob config set vars.OMP_NUM_THREADS 4 --project . --json` 只影响当前项目，明确允许覆盖项目同名值才加 `--replace`。`gpujob config unset vars.OMP_NUM_THREADS --project . --json` 恢复下层值。`gpujob config set on_busy fail --json` 及 `gpujob config set timeout 3600 --json` 是用户默认值。恢复默认用 unset。超时 0 表示不限，区别于客户端等待。不得擅改默认值、保留键或存储凭据。

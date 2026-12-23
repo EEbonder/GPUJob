@@ -62,12 +62,12 @@ def probe(host, conf):
     need(re.fullmatch(r"(?:[\w.]+@)?[a-zA-Z0-9][\w.-]*", host), "use an SSH alias")
     nonce = secrets.token_hex(32)
     script = (
-        """import sys,tempfile,json,hashlib,os,shutil,platform,socket
+        """import sys,tempfile,json,hashlib,os,shutil,platform,socket,pwd
 from pathlib import Path
 x=bytes.fromhex(%r)
 with tempfile.TemporaryFile() as f:
  f.write(x);f.seek(0);b=f.read()
-print(json.dumps(dict(sha=hashlib.sha256(b).hexdigest(),echo=b.hex(),user=os.getuid(),host=socket.gethostname(),system=platform.system(),python=sys.version_info[:2],rsync=Path('/usr/bin/rsync').is_file(),findmnt=bool(shutil.which('findmnt')))))
+print(json.dumps(dict(sha=hashlib.sha256(b).hexdigest(),echo=b.hex(),account=pwd.getpwuid(os.getuid()).pw_name,home=str(Path.home()),user=os.getuid(),host=socket.gethostname(),system=platform.system(),python=sys.version_info[:2],rsync=Path('/usr/bin/rsync').is_file(),findmnt=bool(shutil.which('findmnt')))))
 """
         % nonce
     )
@@ -91,7 +91,7 @@ print(json.dumps(dict(sha=hashlib.sha256(b).hexdigest(),echo=b.hex(),user=os.get
     return x
 
 
-def add(a):
+def add(a, expected=None):
     from scheduler import schema
 
     alias = c.name(a.name)
@@ -108,6 +108,11 @@ def add(a):
         else prior.get("ssh_config", "")
     )
     checked = probe(host, conf)
+    need(
+        expected is None or all(checked[k] == expected[k] for k in ("user", "host", "home")),
+        "SSH target changed",
+        "IDENTITY",
+    )
     c.CFG.mkdir(exist_ok=True, parents=True)
     with lock(c.CFG / "register.lock", True):
         if not (c.CFG / "settings.toml").exists():
@@ -138,20 +143,28 @@ def add(a):
                     "restore original node or choose another name",
                     "CONFLICT",
                 )
-                c.rpc(n, "probe")
-                retired.rename(c.CFG / "nodes" / (alias + ".toml"))
                 reused = True
             else:
-                n = c.provision(
-                    alias, host, a.work or "~/" + c.PROGRAM + "-work", conf, a.allow_root_fs
-                )
                 reused = False
-        x = c.rpc(n, "inventory")
-        need(
-            x["hostname"] == checked["host"] and x["uid"] == checked["user"],
-            "changed SSH destination",
-            "IDENTITY",
-        )
+    # Probe a retired node or initialize a new worker outside the registry lock.
+    if not reused:
+        n = c.provision(alias, host, a.work or "~/" + c.PROGRAM + "-work", conf, a.allow_root_fs)
+    x = c.rpc(n, "inventory")
+    need(
+        x["hostname"] == checked["host"] and x["uid"] == checked["user"],
+        "changed SSH destination",
+        "IDENTITY",
+    )
+    with lock(c.CFG / "register.lock", True):
+        if alias not in ns and reused:
+            dest = c.CFG / "nodes" / (alias + ".toml")
+            need(
+                not dest.exists() and retired.exists() and c.toml(retired) == n,
+                "node changed",
+                "CONFLICT",
+            )
+            retired.rename(dest)
+        need(c.nodes().get(alias) == n, "node changed", "CONFLICT")
     if not a.json and sys.stdin.isatty() and not a.yes:
         import mappings, environments
 
@@ -175,10 +188,11 @@ def active(node):
     return [r["id"] for r in rows() if r["state"] not in DONE and r["node"] in (node, None)]
 
 
-def remove(alias):
+def remove(alias, expected=None):
     alias = c.name(alias)
     need(alias in c.nodes() and c.nodes()[alias]["ssh"], "choose a registered remote")
     with lock(c.CFG / "register.lock", True):
+        need(expected is None or c.nodes().get(alias) == expected, "node changed", "CONFLICT")
         need(not active(alias), "active or unverified jobs; inspect jobs --all", "BUSY")
         p = c.CFG / "nodes" / (alias + ".toml")
         out = c.CFG / "removed" / ("node-" + alias + ".toml")

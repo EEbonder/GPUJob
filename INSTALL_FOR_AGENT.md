@@ -1,4 +1,4 @@
-# 安装与接入 GPUJob 5.3.0rc3
+# 安装与接入 GPUJob 5.3.0rc4
 
 请先阅读 [README](README.md) 和本文件，核对来源及随附校验值。使用现有用户权限。只访问指定节点及已授权项目，禁止修改系统服务、用户组、SSH 信任或既有环境。
 
@@ -19,6 +19,8 @@ gpujob --version
 
 ## 接入及授权
 
+`gpujob config` 是人工设置入口。自动化直接使用 `gpujob config --json` 获取脱敏本地摘要。运行前查 `gpujob config get --entry train.py --json` 和 `plan --json`。仅在有明确配置修改许可时使用 `gpujob config set on_busy queue --json` 等完整命令。禁止代按键、写入秘密、把安装授权当作运行或环境构建授权。节点、解释器、数据映射沿用 add、env、map。
+
 1. `gpujob discover --json` 只枚举明确别名，必要时加 `--ssh-config`。只对获准的单个目标执行 `discover --check worker`。主机未知、登录受阻时交由用户核实，不代办授权。
 2. 已初始化先查 `servers`。对新目标执行 `gpujob add worker -y`。独立 SSH 别名可用 `--ssh`，配置用 `--ssh-config`。数据卷使用 `--local-work`、`--work` 指向两端各自专属的新目录，本地参数仅首次初始化时生效。
 3. 按[环境指南](docs/environments.zh-CN.md)使用 `gpujob env list worker --json` 和 `gpujob env info worker NAME --json`，用户指定环境优先。检查 `plan --json` 的 data.environment。歧义通过 data.candidates 澄清，不自动改变选择。`env sync` 默认预览，仅在获准后用 `--apply`。进程启动后按 `show` 和日志报告原始错误，不调参或重启。`gpujob map list` 和 `gpujob env list` 查重复项。仅为用户指定的资源添加映射。没有提供映射时跳过。检查 `env inspect`、`plan ... --json` 中的来源、预算和未完成准备。构建仅使用已授权的锁定本地包与本地可信镜像。不得用其他版本替代。
@@ -29,9 +31,9 @@ gpujob --version
 ## 可复制模板
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc3。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc4。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.3.0rc3 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.3.0rc4 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
