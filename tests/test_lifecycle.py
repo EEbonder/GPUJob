@@ -78,6 +78,24 @@ class Lifecycle(unittest.TestCase):
             with self.assertRaises(w.Problem):
                 w.marker_record(marker, 2)
 
+    def test_no_replace(self):
+        import delivery
+
+        incoming = self.base / "new"
+        dest = self.base / "already-here"
+        incoming.write_bytes(b"new")
+        expected = w.stamp(incoming)
+        dest.write_bytes(b"old")
+        with self.assertRaises(w.Problem):
+            delivery.publish_file(incoming, dest, expected)
+        self.assertEqual(dest.read_bytes(), b"old")
+        self.assertTrue(incoming.exists())
+        dest.unlink()
+        delivery.publish_file(incoming, dest, expected)
+        self.assertEqual(w.stamp(dest), expected)
+        self.assertEqual(dest.stat().st_nlink, 1)
+        self.assertFalse(incoming.exists())
+
     def test_readonly(self):
         row = dict(ref="v50:1", record="v50/records/abc.json")
         w.write(self.base / "archive-index.json", [row])

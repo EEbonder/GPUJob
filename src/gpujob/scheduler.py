@@ -632,11 +632,13 @@ def alive():
     path = work() / "scheduler.lock"
     if not path.exists():
         return False
-    try:
-        with lock(path):
-            return False
-    except Problem:
-        return True
+    # Status must also work under a read-only bind mount.
+    with safe(path).open("rb") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def start():

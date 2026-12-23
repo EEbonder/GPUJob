@@ -5,8 +5,8 @@ description: GPUJob 跨项目查卡、SSH 节点接入、公共资源与环境�
 
 # GPUJob
 
-1. 优先使用统一入口 `gpujob`。首次核对 `command -v gpujob`、`gpujob --version`。接入和环境问题见 [项目接入](references/profiles.md)。数字 ID 属于当前队列，旧编号先查 `gpujob history --json`。历史索引只读。
-2. 只查状态时只调用该入口的 `status --json`，按节点报告空闲物理卡、预留和不可达。不要提交、登记、构建或自动修复。只预检使用 `plan --json`，明确哪些准备尚未完成。
+1. 优先使用统一入口 `gpujob`。首次核对 `command -v gpujob`、`gpujob --version`。接入和环境问题见 [项目接入](references/profiles.md)。数字 ID 属于当前队列，旧编号先查 `gpujob history --json`。历史索引只读。`v50:1` 表示历史作业，用 `gpujob show v50:1 --json`。不要将版本前缀当作节点名。
+2. 只查机器或显卡占用时只调用该入口的 `status --json`，按节点报告空闲物理卡、预留和不可达。无法访问设备时如实说明进程权限或沙箱限制，不把探测失败报成设备故障，不追踪系统调用或绕过沙箱。不要提交、登记、构建或自动修复。只预检使用 `plan --json`，明确哪些准备尚未完成。
 3. 运行前查看当前路径、项目根、AGENTS.md、README、入口、参数、已有环境、输入与输出。一次性运行直接给脚本或完整命令，不要求用户写 TOML。已有登记用 `project list --json`、`project show NAME --json` 核实并复用。须持久登记时遵循 [配置约定](references/profiles.md)，只在授权范围写外部配置。
 4. “在 A100 上任选四张空闲卡”用 `--on a100:auto:4`，允许不连续，不足时原机排队。指定 0–3 用 `a100:0-3`。只有明确允许任意一台机器才用 `auto:4`。单个任务不跨机拼卡。按项目真实约定决定是否加 torchrun，不推断训练参数或改写业务脚本。
 5. 先核实 map、env、plan 的资源、依赖、预算、执行命令和告警。缺模型身份、训练入口、实验设置或超出许可时只问缺项。授权明确且条件齐备才以相同参数 `run`，用唯一 `--key` 避免重发，保存数字 ID。不要自行编写 SSH 同步、环境迁移、选卡或清理服务。

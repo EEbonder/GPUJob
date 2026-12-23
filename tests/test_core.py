@@ -288,6 +288,14 @@ class Isolated(unittest.TestCase):
         with self.problem("INVALID"):
             pr.targets("lab:0-2,2")
 
+    def test_status_never_requests_write_access(self):
+        path = self.work / "scheduler.lock"
+        path.touch()
+        with patch.object(sc, "lock", side_effect=AssertionError("write lock")):
+            self.assertFalse(sc.alive())
+            with w.lock(path):
+                self.assertTrue(sc.alive())
+
     def test_network_timeout(self):
         with patch.object(c.sp, "run", side_effect=c.sp.TimeoutExpired("ssh", 5)):
             with self.problem("LINK"):
