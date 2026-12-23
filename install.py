@@ -15,6 +15,19 @@ if not re.fullmatch("gpujob[a-zA-Z0-9-]*", a.name):
 root = Path.home() / ".local"
 entry = root / "bin" / a.name
 target = root / "share" / a.name
+source=Path(__file__).resolve().parent/'src/gpujob'
+marker=target/'installed'
+if marker.is_file() and not marker.is_symlink() and entry.is_file() and not entry.is_symlink():
+    prior=Path(marker.read_text())
+    if prior.parent==target and "GPUJob managed launcher" in entry.read_text():
+        unchanged=all((prior/p.name).is_file() and p.read_bytes()==(prior/p.name).read_bytes() for p in source.glob('*.py'))
+        if unchanged and str(prior/'cli.py') in entry.read_text() and str(sys.executable) in entry.read_text():
+            print(entry,"already current")
+            sys.exit(0)
+        if a.upgrade and (Path.home()/'.config'/a.name/'settings.toml').is_file():
+            import subprocess,json
+            status=json.loads(subprocess.check_output([str(entry),'service','status','--json']))
+            if status['data']['running'] or status['data']['outstanding']:sys.exit("drain jobs and stop this installation before upgrading")
 if os.path.lexists(entry) and (
     not a.upgrade or entry.is_symlink() or "GPUJob managed launcher" not in entry.read_text()
 ):
@@ -26,7 +39,7 @@ if target.is_symlink() or entry.parent.is_symlink():
 target.mkdir(parents=True, exist_ok=True)
 entry.parent.mkdir(parents=True, exist_ok=True)
 version = Path(tempfile.mkdtemp(dir=target, prefix="release-"))
-for f in (Path(__file__).resolve().parent / "src/gpujob").glob("*.py"):
+for f in source.glob("*.py"):
     compile(f.read_bytes(), str(f), "exec")
     shutil.copyfile(f, version / f.name)
 program = """#!/usr/bin/python3 -IB

@@ -30,7 +30,7 @@ from worker import (
 PROGRAM = os.environ.get("GPUJOB_PROGRAM", "gpujob")
 CFG = P(os.environ.get("GPUJOB_CONFIG", P.home() / ".config" / PROGRAM)).absolute()
 BIN = P(os.environ.get("GPUJOB_BIN", P.home() / ".local/bin" / PROGRAM))
-VERSION = "5.0.0rc2"
+VERSION = "5.1.0rc1"
 
 
 def name(k):
@@ -80,7 +80,7 @@ def save_toml(p, data, update=False):
 
 
 def settings():
-    need((CFG / "settings.toml").is_file(), "run " + PROGRAM + " init first", "CONFIG")
+    need((CFG / "settings.toml").is_file(), "run " + PROGRAM + " add SSH_ALIAS first", "CONFIG")
     return toml(CFG / "settings.toml")
 
 
@@ -108,7 +108,7 @@ def ssh(n):
         args += ["-F", n["ssh_config"]]
     return args + [
         "-T",
-        "-oBatchMode=yes",
+        "-oBatchMode=yes","-oClearAllForwardings=yes","-oPermitLocalCommand=no",
         "-oForwardAgent=no",
         "-oStrictHostKeyChecking=yes",
         "-oUpdateHostKeys=no",
@@ -221,6 +221,7 @@ def provision(alias, host, root, sshconf="", allow=False, update=False):
     tmp = dict(ssh=host, ssh_config=sshconf)
     cluster = cfg["cluster"] + "-" + alias
     code = base64.b64encode((HERE / "worker.py").read_bytes()).decode()
+    companion=base64.b64encode((HERE / "agentops.py").read_bytes()).decode()
     # No command or path supplied by a job is evaluated by the login shell.
     script = """import base64,sys,os,json
 from pathlib import Path as P
@@ -240,6 +241,9 @@ try:
   v=ns['initialize'](%r,%r,%r)
   home.mkdir(parents=True)
   ns['write'](home/'node.json',v)
+ side=home/'agentops.new'
+ side.write_bytes(base64.b64decode(%r))
+ os.replace(str(side),str(home/'agentops.py'))
  agent=home/'worker.new'
  agent.write_bytes(data)
  os.replace(str(agent),str(home/'worker.py'))
@@ -254,6 +258,7 @@ except Exception as e:
         root,
         cluster,
         allow,
+        companion,
     )
     v = transport(ssh(tmp) + [host, "/usr/bin/python3", "-I", "-B", "-"], script.encode(), 45)[
         "volume"

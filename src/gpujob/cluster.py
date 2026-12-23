@@ -1,0 +1,112 @@
+"""Explicit SSH alias discovery. Never expand Match exec or connect to a discovered host."""
+from pathlib import Path as P
+import glob,shlex,re,secrets,sys
+import config as c
+from worker import need,Problem,safe,lock
+
+def aliases(path=""):
+    pending=[P(path or "~/.ssh/config").expanduser().absolute()]
+    seen=set();names=set()
+    while pending:
+        file=pending.pop()
+        if file in seen or not file.is_file():continue
+        seen.add(file)
+        need(len(seen)<=128,"SSH include limit")
+        for raw in file.read_text(errors="replace").splitlines():
+            line=re.sub(r"^(\s*\w+)\s*=\s*",r"\1 ",raw)
+            parts=shlex.split(line,comments=True)
+            if not parts:continue
+            if parts[0].lower()=="include":
+                for x in parts[1:]:
+                    pat=P(x).expanduser()
+                    if not pat.is_absolute():pat=P.home()/".ssh"/pat
+                    pending.extend(P(y) for y in glob.glob(str(pat)))
+            if parts[0].lower()=="host":
+                names.update(k for k in parts[1:] if re.fullmatch(r"[A-Za-z0-9][\w.-]*",k))
+    return sorted(names)
+
+def discover(a):
+    ns=c.nodes() if (c.CFG/"settings.toml").exists() else {}
+    hosts=aliases(a.ssh_config)
+    rows=[]
+    for host in sorted(set(hosts)|{n["ssh"] for n in ns.values() if n["ssh"]}):
+        reg=[k for k,n in ns.items() if n["ssh"]==host]
+        row=dict(ssh=host,configured=host in hosts,registered=reg,state="registered" if reg else "configured")
+        if a.check==host:
+            try:
+                if reg:c.rpc(ns[reg[0]],"probe")
+                else:probe(host,a.ssh_config)
+                row['state']='verified'
+            except Problem as e:row.update(state='unreachable',reason=str(e))
+        rows.append(row)
+    if a.check:need(any(a.check==v['ssh'] for v in rows),"unknown SSH alias")
+    return dict(hosts=rows,next=c.PROGRAM+" add SSH_ALIAS")
+
+def probe(host,conf):
+    need(re.fullmatch(r"(?:[\w.]+@)?[a-zA-Z0-9][\w.-]*",host),"use an SSH alias")
+    nonce=secrets.token_hex(32)
+    script="""import sys,tempfile,json,hashlib,os,shutil,platform,socket
+from pathlib import Path
+x=bytes.fromhex(%r)
+with tempfile.TemporaryFile() as f:
+ f.write(x);f.seek(0);b=f.read()
+print(json.dumps(dict(sha=hashlib.sha256(b).hexdigest(),echo=b.hex(),user=os.getuid(),host=socket.gethostname(),system=platform.system(),python=sys.version_info[:2],rsync=Path('/usr/bin/rsync').is_file(),findmnt=bool(shutil.which('findmnt')))))
+"""%nonce
+    x=c.transport(c.ssh(dict(ssh_config=conf))+[host,"/usr/bin/python3","-I","-B","-"],script.encode(),25)
+    import hashlib
+    need(x['echo']==nonce and x['sha']==hashlib.sha256(bytes.fromhex(nonce)).hexdigest(),"SSH round trip","CHECKSUM")
+    need(x['system']=='Linux' and x['python']>=[3,7] and x['rsync'] and x['findmnt'],"need Linux, /usr/bin/python3 >=3.7, /usr/bin/rsync and findmnt","ENV")
+    return x
+
+def add(a):
+    from scheduler import schema
+    alias=c.name(a.name)
+    need(alias!="auto","reserved name auto")
+    host=a.ssh or alias
+    conf=str(safe(P(a.ssh_config).expanduser().absolute())) if a.ssh_config else ""
+    checked=probe(host,conf)
+    c.CFG.mkdir(exist_ok=True,parents=True)
+    with lock(c.CFG/"register.lock",True):
+        if not (c.CFG/"settings.toml").exists():
+            c.init_root(a.local_name,a.local_work or str(P.home()/(c.PROGRAM+"-work")),a.allow_root_fs)
+        schema()
+        ns=c.nodes()
+        if alias in ns:
+            n=ns[alias]
+            need(n['ssh']==host and (not conf or n['ssh_config']==conf) and (not a.work or '~' in a.work or n['volume']['work']==a.work),"alias already bound to different settings","CONFLICT")
+            reused=True
+        else:
+            need(all(checked["host"]!=v["volume"]["host"] for v in ns.values()),"server already registered under another alias","CONFLICT")
+            retired=c.CFG/'removed'/('node-'+alias+'.toml')
+            if retired.exists():
+                n=c.toml(retired)
+                need(host==n['ssh'] and (not a.work or a.work==n['volume']['work']),"restore original node or choose another name","CONFLICT")
+                c.rpc(n,"probe")
+                retired.rename(c.CFG/'nodes'/(alias+'.toml'))
+                reused=True
+            else:
+                n=c.provision(alias,host,a.work or "~/"+c.PROGRAM+"-work",conf,a.allow_root_fs)
+                reused=False
+        x=c.rpc(n,'inventory')
+        need(x['hostname']==checked['host'] and x['uid']==checked['user'],"changed SSH destination","IDENTITY")
+    if not a.json and sys.stdin.isatty() and not a.yes:
+        import mappings,environments
+        while input("Map shared files now? [y/N] ").lower()=="y":mappings.wizard(alias)
+        if input("Map a Python environment? [y/N] ").lower()=="y":environments.wizard(alias)
+    return dict(name=alias,reused=reused,work=n["volume"]["work"],ssh_roundtrip=True,inventory=x,next=c.PROGRAM+" run hello.py --on "+alias+":cpu --wait")
+
+def active(node):
+    from scheduler import rows,DONE
+    return [r["id"] for r in rows() if r['state'] not in DONE and r['node'] in (node,None)]
+
+def remove(alias):
+    alias=c.name(alias)
+    need(alias in c.nodes() and c.nodes()[alias]['ssh'],"choose a registered remote")
+    with lock(c.CFG/"register.lock",True):
+        need(not active(alias),"active or unverified jobs; inspect jobs --all","BUSY")
+        p=c.CFG/'nodes'/(alias+'.toml')
+        out=c.CFG/'removed'/('node-'+alias+'.toml')
+        out.parent.mkdir(exist_ok=True)
+        need(not out.exists(),"retired record already exists","CONFLICT")
+        p.rename(out)
+    return dict(unregistered=alias,data_retained=True)

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpujob"
+version = "5.1.0rc1"
+requires-python = ">=3.11"
+description = "Single-node GPU execution across independent SSH servers"
+
+[project.scripts]
+gpujob = "gpujob.entry:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
