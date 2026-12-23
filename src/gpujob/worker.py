@@ -125,6 +125,18 @@ def check_mount(path, expected):
         and base.stat().st_dev == bound.stat().st_dev
     ):
         return
+    # A sandboxed submitter can see an additional bind that the host
+    # collector does not. Match the exact device AND filesystem subpath.
+    if (
+        bound in base.parents
+        and expected[1:3] == actual[1:3]
+        and actual[2]
+        and (actual[2].startswith("/dev/") or re.fullmatch(r"[0-9a-fA-F-]{8,}", actual[2]))
+        and P(expected[3]) == P(actual[3]) / base.relative_to(bound)
+        and mount(base) == actual
+        and base.stat().st_dev == bound.stat().st_dev
+    ):
+        return
     need(
         actual == expected,
         "expected mount "

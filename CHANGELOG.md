@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.3.0rc2
+
+- Recognize a submission made inside a same-path sandbox bind during collection by the host. Require the same volume and filesystem subpath. Surface retained delivery errors separately from program exits.
+
 ## 5.3.0rc1
 
 - Resolve node-local Python by name, explicit alias or absolute path. Add scoped choices, read-only plans, structured ambiguity and terminal selection.

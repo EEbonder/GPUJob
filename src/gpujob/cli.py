@@ -316,6 +316,7 @@ def detail(i):
         v["failure_stage"] = (
             "tool"
             if end.get("tool_error")
+            or (a.get("code") and a["state"] == "held" and end.get("exit_code") == 0)
             else "program"
             if end.get("exit_code") and end.get("state") == "failed"
             else end.get("state")

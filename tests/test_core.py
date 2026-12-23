@@ -72,6 +72,22 @@ class Isolated(unittest.TestCase):
         path.write_bytes(b"result")
         return path
 
+    def test_collection_outside_submitting_bind(self):
+        host = [str(self.base), "ext4", "fabc7654-ef01", "/"]
+        submitted = [str(self.work), "ext4", host[2], "/workspace"]
+        with patch.object(w, "mount", return_value=host):
+            w.check_mount(self.work / "outputs", submitted)
+            for other in (
+                submitted[:2] + ["ff123456", "/workspace"],
+                submitted[:3] + ["/another"],
+                submitted[:3] + ["/"],
+            ):
+                with self.problem("MOUNT"):
+                    w.check_mount(self.work / "outputs", other)
+        with patch.object(w, "mount", return_value=host[:2] + ["tmpfs", "/"]):
+            with self.problem("MOUNT"):
+                w.check_mount(self.work, submitted[:2] + ["tmpfs", "/workspace"])
+
     def test_exact_bind_preserves_original_identity(self):
         base = [str(self.base), "ext4", "volume", "/"]
         child = [str(self.work), "ext4", "volume", "/workspace"]

@@ -663,6 +663,7 @@ def cycle(i):
         if code in ("LINK", "TRANSFER", "BUSY") and retry <= 5:
             state = "retry"
         if (d / "ended").exists() and code in (
+            "MOUNT",
             "EXTRA",
             "EMPTY",
             "MISSING_OUTPUT",
