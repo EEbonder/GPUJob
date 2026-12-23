@@ -1,19 +1,21 @@
 """Direct scripts, argv and named tasks use the same manifest."""
 import environments
 import mappings
-import fnmatch,shutil
+import fnmatch, shutil
 import os
 import re
 import shlex
 import time
 from pathlib import Path as P
-from worker import Problem, declared, need, read, rel, safe, signature, walk
+from worker import stamp, Problem, declared, need, read, rel, safe, signature, walk
 from config import CFG, name, nodes, registry, resource, rpc, settings, toml, work
 
 SKIP = {
     ".git",
     ".hg",
-    ".venv","gpujob-wheels",".gpujob-inputs",
+    ".venv",
+    "gpujob-wheels",
+    ".gpujob-inputs",
     "venv",
     "envs",
     "__pycache__",
@@ -47,7 +49,8 @@ DENY = {
     ".partial",
 }
 EXT = (
-    ".pth",".whl",
+    ".pth",
+    ".whl",
     ".pt",
     ".ckpt",
     ".bin",
@@ -95,7 +98,7 @@ def resolve(entry, argv):
     cwd = P.cwd()
     configs = registry("projects")
     profile = None
-    boundary=cwd
+    boundary = cwd
     for d in (cwd, *cwd.parents):
         matches = [x for x in configs.values() if P(x["source"]) == d]
         need(len(matches) <= 1, "multiple external registrations")
@@ -110,7 +113,7 @@ def resolve(entry, argv):
             root = d
             break
         if (d / ".git").exists():
-            boundary=d
+            boundary = d
             break
     if profile is None:
         root = boundary
@@ -138,7 +141,7 @@ def resolve(entry, argv):
     tasks = profile.get("tasks", {})
     opt = {k: v for k, v in profile.items() if k not in ("tasks", "scripts", "source")}
     if not entry and argv:
-        opt.setdefault("cwd",str(cwd.relative_to(root)))
+        opt.setdefault("cwd", str(cwd.relative_to(root)))
         launch = "argv"
         cmd = argv
     else:
@@ -159,8 +162,8 @@ def resolve(entry, argv):
             k = rel(str(p.relative_to(root)))
             opt.update(profile.get("scripts", {}).get(k, {}))
             launch = opt.get("launcher", {"py": "python", "sh": "bash"}.get(p.suffix[1:], "argv"))
-            opt.setdefault("cwd",str(cwd.relative_to(root)))
-            script=os.path.relpath(p,root/opt["cwd"])
+            opt.setdefault("cwd", str(cwd.relative_to(root)))
+            script = os.path.relpath(p, root / opt["cwd"])
             cmd = ([script] if launch != "argv" else ["./" + script]) + argv
             opt["_script"] = k
     need(
@@ -185,8 +188,8 @@ def patterns(root):
     ]
 
 
-def discover(root, outputs, include, only,exclude=(),protected=()):
-    ignore = patterns(root)+list(exclude)
+def discover(root, outputs, include, only, exclude=(), protected=()):
+    ignore = patterns(root) + list(exclude)
     selected = {}
     extras = set()
     warnings = []
@@ -195,8 +198,9 @@ def discover(root, outputs, include, only,exclude=(),protected=()):
     def visit(k, explicit=False):
         rel(k)
         p = root / k
-        if any(bound==p or bound in p.parents for bound in protected):
-            need(not explicit,"use --input for mapped data","RESOURCE");return
+        if any(bound == p or bound in p.parents for bound in protected):
+            need(not explicit, "use --input for mapped data", "RESOURCE")
+            return
         if sensitive(k):
             need(not explicit, "private files cannot be included: " + k, "PATH")
             return
@@ -275,9 +279,19 @@ def build(a):
     need(
         all(not declared(k, [d for d in outputs if d != k]) for k in outputs), "overlapping outputs"
     )
-    protected={P(x[settings()["local"]]["path"]) for x in registry("maps").values() if settings()["local"] in x}
-    protected.update(P(x["locations"][settings()["local"]]["path"]) for x in registry('resources').values() if settings()["local"] in x["locations"])
-    source, extras, exe, warnings = discover(root, outputs, include, opts.get("only"),a.exclude,protected)
+    protected = {
+        P(x[settings()["local"]]["path"])
+        for x in registry("maps").values()
+        if settings()["local"] in x
+    }
+    protected.update(
+        P(x["locations"][settings()["local"]]["path"])
+        for x in registry("resources").values()
+        if settings()["local"] in x["locations"]
+    )
+    source, extras, exe, warnings = discover(
+        root, outputs, include, opts.get("only"), a.exclude, protected
+    )
     need(
         not opts.get("_script") or opts["_script"] in source, "script excluded, pass --include PATH"
     )
@@ -347,16 +361,42 @@ def build(a):
     default_name = (
         root.name if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", root.name) else "project"
     )
-    spec["target"]=node
-    need(all(declared(k,outputs) for k in required),"required outputs must match --out")
-    routing=mappings.collect(root,opts,spec,a,source)
-    mappings.enforce({"code":sum(x[2] for k,x in source.items() if k not in extras),
-                      "model":sum(source[k][2] for k in extras if k.endswith((".pt",".pth",".bin",".safetensors",".ckpt"))),
-                      "data":sum(source[k][2] for k in extras if not k.endswith((".pt",".pth",".bin",".safetensors",".ckpt")))},routing["limits"])
+    spec["target"] = node
+    need(all(declared(k, outputs) for k in required), "required outputs must match --out")
+    routing = mappings.collect(root, opts, spec, a, source)
+    mappings.enforce(
+        {
+            "code": sum(x[2] for k, x in source.items() if k not in extras),
+            "model": sum(
+                source[k][2]
+                for k in extras
+                if k.endswith((".pt", ".pth", ".bin", ".safetensors", ".ckpt"))
+            ),
+            "data": sum(
+                source[k][2]
+                for k in extras
+                if not k.endswith((".pt", ".pth", ".bin", ".safetensors", ".ckpt"))
+            ),
+        },
+        routing["limits"],
+    )
+    fingerprints = {k: stamp(root / k) for k in spec["cacheable"]}
+    categories = {
+        key: "model"
+        if key.endswith((".pt", ".pth", ".bin", ".safetensors", ".ckpt", ".onnx"))
+        else "data"
+        for key in extras
+    }
     return dict(
+        code_fingerprints=fingerprints,
+        categories=categories,
         routing=routing,
-        runtime=environments.freeze(root,a,a.env or opts.get("env"),opts),
-        decisions=dict(target="cli" if a.on else "project" if opts.get("on") else "default",launcher="cli" if a.launcher else "project" if "launcher" in opts else "entry",outputs="cli" if a.out else "project" if opts.get("outputs") else "default"),
+        runtime=environments.freeze(root, a, a.env or opts.get("env"), opts),
+        decisions=dict(
+            target="cli" if a.on else "project" if opts.get("on") else "default",
+            launcher="cli" if a.launcher else "project" if "launcher" in opts else "entry",
+            outputs="cli" if a.out else "project" if opts.get("outputs") else "default",
+        ),
         project=name(opts.get("name", default_name)),
         source=str(root),
         files=source,
@@ -387,10 +427,25 @@ def candidate(data, reserved, strict_check=False):
     for key in choices:
         try:
             node = ns[key]
-            ctx=environments.select(node,data["runtime"],data.get("requires",[]),data['routing']['limits']) if "runtime" in data else None
-            ready=ctx and ctx["ready"] and ctx["method"]!="docker"
-            py=ctx['python'] if ready else 'python3'
-            obs = rpc(node, "probe", python=py, gpu=bool(count), requires=data.get("requires", []) if ready else [])
+            ctx = (
+                environments.select(
+                    node, data["runtime"], data.get("requires", []), data["routing"]["limits"]
+                )
+                if "runtime" in data
+                else None
+            )
+            ready = ctx and ctx["ready"] and ctx["method"] != "docker"
+            py = ctx["python"] if ready else "python3"
+            obs = rpc(
+                node,
+                "probe",
+                python=py,
+                gpu=bool(count),
+                requires=data.get("requires", []) if ready else [],
+                code=data.get("code_fingerprints", {})
+                if node["ssh"] and not data["spec"].get("id")
+                else {},
+            )
             need(
                 abs(time.time() - obs["time"]) < 30 and obs["host"] == node["volume"]["host"],
                 "stale status or host mismatch",
@@ -416,33 +471,108 @@ def candidate(data, reserved, strict_check=False):
             busy = len(cards) < count or not set(cards) <= set(free)
             spec = dict(
                 data["spec"],
-                python=ctx['python'] if ctx else obs["python"],
-                environment=environments.summary(ctx),image=ctx.get("image") if ctx else None,
+                python=ctx["python"] if ctx else obs["python"],
+                environment=environments.summary(ctx),
+                image=ctx.get("image") if ctx else None,
                 cards=[] if busy else cards,
                 uuids=[] if busy else [dev[i]["uuid"] for i in cards],
                 resources={k: resource(v, key) for k, v in data["bindings"].items()},
             )
-            sources=mappings.resolve(data,node,spec) if "routing" in data else {}
+            sources = mappings.resolve(data, node, spec) if "routing" in data else {}
             for x in spec["resources"].values():
                 rpc(node, "resource_probe", resource=dict(path=x["path"], mount=x["mount"]))
                 if strict_check:
                     rpc(node, "validate", resource=x, strict=True, save=False)
             if "routing" in data:
-                distinct={(loc["path"],k):value for loc in spec['resources'].values() for k,value in loc["files"].items()}
-                spec["transfer_plan"].update(registered_direct_files=len(distinct),registered_direct_bytes=sum(v[0] for v in distinct.values()) if all(v[0]!=None for v in distinct.values()) else None)
+                distinct = {
+                    (loc["path"], k): value
+                    for loc in spec["resources"].values()
+                    for k, value in loc["files"].items()
+                }
+                spec["transfer_plan"].update(
+                    registered_direct_files=len(distinct),
+                    registered_direct_bytes=sum(v[0] for v in distinct.values())
+                    if all(v[0] != None for v in distinct.values())
+                    else None,
+                )
             need(
                 obs["free"]
-                > (data["bytes"] if node["ssh"] else 0)+spec.get("transfer_plan",{}).get("staged_bytes",0) + spec["peak"] + spec["reserve"],
+                > (data["bytes"] if node["ssh"] else 0)
+                + spec.get("transfer_plan", {}).get("staged_bytes", 0)
+                + spec["peak"]
+                + spec["reserve"],
                 key + " lacks disk space for job and reserve",
                 "SPACE",
             )
-            staged=spec.get('transfer_plan',{}).get('staged_bytes',0)
-            build_bytes=ctx["peak"] if ctx else 0
-            target_bytes=data['bytes']+staged+spec['peak']+spec['reserve']+build_bytes
-            need(obs['free']>target_bytes and obs.get("inodes",1000000)>200+len(data.get("files",{}))+len(sources),key+" insufficient space or inodes for preparation","SPACE")
-            spec["budget"]=dict(target_bytes=target_bytes,controller_bytes=data["bytes"]+staged+spec["peak"]+spec["reserve"],target_free=obs["free"],controller_free=shutil.disk_usage(work()).free if ctx else None,reserve=spec["reserve"],job_peak=spec["peak"],environment_peak=build_bytes,code_upper_bytes=data['bytes'],environment_upload=ctx["upload_bytes"] if ctx else 0,other_jobs_peak=None,image_store_peak=None,checkpoint_rotation=None,wire_bytes=None,eta_seconds=None)
-            if ctx:need(spec["budget"]["controller_free"]>spec["budget"]["controller_bytes"],"controller budget exceeded","SPACE")
-            result = dict(runtime=ctx,sources=sources,node=key, available=free, busy=busy, spec=spec, free=obs["free"])
+            staged = spec.get("transfer_plan", {}).get("staged_bytes", 0)
+            build_bytes = ctx["peak"] if ctx else 0
+            target_bytes = data["bytes"] + staged + spec["peak"] + spec["reserve"] + build_bytes
+            need(
+                obs["free"] > target_bytes
+                and obs.get("inodes", 1000000) > 200 + len(data.get("files", {})) + len(sources),
+                key + " insufficient space or inodes for preparation",
+                "SPACE",
+            )
+            spec["budget"] = dict(
+                target_bytes=target_bytes,
+                controller_bytes=data["bytes"] + staged + spec["peak"] + spec["reserve"],
+                target_free=obs["free"],
+                controller_free=shutil.disk_usage(work()).free if ctx else None,
+                reserve=spec["reserve"],
+                job_peak=spec["peak"],
+                environment_peak=build_bytes,
+                code_upper_bytes=data["bytes"],
+                environment_upload=ctx["upload_bytes"] if ctx else 0,
+                other_jobs_peak=None,
+                image_store_peak=None,
+                checkpoint_rotation=None,
+                wire_bytes=None,
+                eta_seconds=None,
+            )
+            if ctx:
+                spec["budget"].update(
+                    target_inodes=obs.get("inodes"),
+                    controller_inodes=os.statvfs(work()).f_favail,
+                    controller_peak_includes_frozen="id" not in spec,
+                    logical_payload=True,
+                )
+                misses = set(data["files"]) - set(obs.get("cached", []))
+                traffic = dict(
+                    code=0,
+                    data=spec["transfer_plan"]["data_bytes"],
+                    model=spec["transfer_plan"]["model_bytes"],
+                    environment=ctx["upload_bytes"],
+                )
+                if node["ssh"]:
+                    for file in misses:
+                        traffic[data["categories"].get(file, "code")] += data["files"][file][2]
+                for k in ["code", "model", "data"]:
+                    if traffic[k] > data["routing"]["limits"][k] * 2**20 and not any(
+                        x in data["routing"]["limits"] for x in data["routing"]["maps"]
+                    ):
+                        mappings.enforce({k: traffic[k]}, data["routing"]["limits"])
+                spec["budget"].update(
+                    estimated_upload=traffic,
+                    cache_hits=len(obs.get("cached", [])),
+                    target_code_copy_upper=data["bytes"] if node["ssh"] else 0,
+                    direct_copy=0,
+                )
+                if not data["spec"].get("id"):
+                    need(
+                        spec["budget"]["controller_free"] > spec["budget"]["controller_bytes"],
+                        "controller budget exceeded",
+                        "SPACE",
+                    )
+            result = dict(
+                reservations=[idx for host, idx in reserved if host == key],
+                runtime=ctx,
+                sources=sources,
+                node=key,
+                available=free,
+                busy=busy,
+                spec=spec,
+                free=obs["free"],
+            )
             if not busy:
                 return result
             fallback = fallback or result

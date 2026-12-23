@@ -108,7 +108,9 @@ def ssh(n):
         args += ["-F", n["ssh_config"]]
     return args + [
         "-T",
-        "-oBatchMode=yes","-oClearAllForwardings=yes","-oPermitLocalCommand=no",
+        "-oBatchMode=yes",
+        "-oClearAllForwardings=yes",
+        "-oPermitLocalCommand=no",
         "-oForwardAgent=no",
         "-oStrictHostKeyChecking=yes",
         "-oUpdateHostKeys=no",
@@ -221,7 +223,7 @@ def provision(alias, host, root, sshconf="", allow=False, update=False):
     tmp = dict(ssh=host, ssh_config=sshconf)
     cluster = cfg["cluster"] + "-" + alias
     code = base64.b64encode((HERE / "worker.py").read_bytes()).decode()
-    companion=base64.b64encode((HERE / "agentops.py").read_bytes()).decode()
+    companion = base64.b64encode((HERE / "agentops.py").read_bytes()).decode()
     # No command or path supplied by a job is evaluated by the login shell.
     script = """import base64,sys,os,json
 from pathlib import Path as P

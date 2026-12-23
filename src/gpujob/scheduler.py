@@ -1,6 +1,6 @@
 """One SQLite writer at a time, no network I/O in a transaction."""
 import concurrent.futures
-import mappings,itertools,environments
+import mappings, itertools, environments
 import contextlib
 import fcntl
 import json
@@ -130,8 +130,14 @@ def summary(data, sel, ident=None):
     temp = dict(s, id=str(ident or "ID"), cards=list(range(size)))
     argv, _ = command(temp, P("$JOB"), "<allocated>")
     return dict(
-        environment=s.get("environment"),budget=s.get("budget"),logical=list(range(len(s["cards"]))),inputs=s.get("transfer_plan",{}),decisions=data.get("decisions",{}),cwd=s["cwd"],
-        resolution=list(itertools.islice(s.get("route",{}).get("paths",{}).items(),20)),
+        reservations=sel.get("reservations", []),
+        environment=s.get("environment"),
+        budget=s.get("budget"),
+        logical=list(range(len(s["cards"]))),
+        inputs=s.get("transfer_plan", {}),
+        decisions=data.get("decisions", {}),
+        cwd=s["cwd"],
+        resolution=list(itertools.islice(s.get("route", {}).get("paths", {}).items(), 20)),
         project=data["project"],
         target=data["on"],
         node=sel["node"],
@@ -172,7 +178,11 @@ def submit(a):
     if sel["busy"] and data["busy"] == "fail":
         raise Problem("BUSY", "target busy: " + data["on"])
     w = work()
-    capacity(w, data["bytes"] + data["spec"]["peak"]+sel["spec"]["transfer_plan"]["staged_bytes"], data["spec"]["reserve"])
+    capacity(
+        w,
+        data["bytes"] + data["spec"]["peak"] + sel["spec"]["transfer_plan"]["staged_bytes"],
+        data["spec"]["reserve"],
+    )
     uid = secrets.token_hex(16)
     d = w / "submissions" / uid
     d.mkdir()
@@ -186,6 +196,12 @@ def submit(a):
         copy(src, dst)
         need(signature(src) == signature0, "changed source " + k, "CHANGED")
         frozen[k] = stamp(dst)
+        if k in data["code_fingerprints"]:
+            need(
+                frozen[k] == data["code_fingerprints"][k],
+                "code changed during submission",
+                "CHANGED",
+            )
         if k in data["pins"]:
             need(frozen[k][1] == data["pins"][k], "frozen input changed " + k, "CHECKSUM")
     data["spec"].update(files=frozen, id=uid)
@@ -262,8 +278,20 @@ def stage(a, data, n, p):
     )
     if n["ssh"]:
         tx = transfer(n, d / "files", r / "files", info["needed"], True)
+        actual = dict(code=0, model=0, data=0)
+        for file in info["needed"]:
+            kind = data.get("categories", {}).get(file, "code")
+            if file.startswith(".gpujob-inputs/extra/"):
+                kind = (
+                    "model"
+                    if file.endswith((".pt", ".pth", ".bin", ".safetensors", ".ckpt", ".onnx"))
+                    else "data"
+                )
+            actual[kind] += p["files"][file][0]
         stats(
             d,
+            actual_payload=actual,
+            wire_bytes=None,
             push_bytes=info["bytes"],
             cache_saved=sum(v[0] for v in p["files"].values()) - info["bytes"],
             push=tx,
@@ -395,17 +423,18 @@ def allocate(a, data, d):
     if a["cancel"]:
         change(i, "cancelled", "before dispatch")
         return
-    sel=candidate(data,blocked(i))
-    ctx=sel.get('runtime')
-    if not sel['busy'] and ctx and not ctx["ready"]:
-        change(i,"preparing","environment "+ctx["method"],cards='[]')
-        info=environments.prepare(nodes()[sel["node"]],ctx)
-        stats(d,preparation=info)
-        change(i,"queued","environment verified")
+    sel = candidate(data, blocked(i))
+    ctx = sel.get("runtime")
+    if not sel["busy"] and ctx and not ctx["ready"]:
+        change(i, "preparing", "environment " + ctx["method"], cards="[]")
+        info = environments.prepare(nodes()[sel["node"]], ctx)
+        stats(d, preparation=info)
+        change(i, "queued", "environment verified")
         return
     with (work() / "dispatch.lock").open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        if not sel["busy"] and any((sel["node"],ix) in blocked(i) for ix in sel["spec"]["cards"]):sel["busy"]=True
+        if not sel["busy"] and any((sel["node"], ix) in blocked(i) for ix in sel["spec"]["cards"]):
+            sel["busy"] = True
         if sel["busy"]:
             if data["busy"] == "fail":
                 change(i, "failed", "busy before staging", "BUSY", cards="[]")
@@ -420,12 +449,18 @@ def allocate(a, data, d):
             return
         n = nodes()[sel["node"]]
         p = sel["spec"]
-        mappings.freeze_extra(d,p,sel.get("sources",{}))
+        mappings.freeze_extra(d, p, sel.get("sources", {}))
         if not n["ssh"]:
             p["cacheable"] = []
         write(d / "node", n)
         write(d / "plan", p)
-        stats(d,environment=p.get("environment"),inputs=p.get("transfer_plan",{}),snapshot_seconds=data["snapshot_seconds"], allocated_at=time.time())
+        stats(
+            d,
+            environment=p.get("environment"),
+            inputs=p.get("transfer_plan", {}),
+            snapshot_seconds=data["snapshot_seconds"],
+            allocated_at=time.time(),
+        )
         change(i, "staging", node=sel["node"], cards=json.dumps(p["cards"]))
 
 
@@ -435,7 +470,7 @@ def tick(i):
     data = read(d / "request")
     if a["state"] in STOP:
         return
-    if a["state"] in ("queued","preparing") or not (d / "plan").exists():
+    if a["state"] in ("queued", "preparing") or not (d / "plan").exists():
         allocate(a, data, d)
         return
     n = read(d / "node")
@@ -693,14 +728,16 @@ def display_logs(i, lines, follow, js):
                     data = "".join(data.splitlines(True)[-lines:])
                 if js:
                     print(
-                        json.dumps(dict(id=i, log=data, state=a["state"]), ensure_ascii=False),
+                        json.dumps(
+                            dict(schema=1, id=i, log=data, state=a["state"]), ensure_ascii=False
+                        ),
                         flush=True,
                     )
                 elif data:
                     print(data, end="", flush=True)
         elif not follow:
             if js:
-                print(json.dumps(dict(id=i, log="", state=a["state"])))
+                print(json.dumps(dict(schema=1, id=i, log="", state=a["state"])))
             else:
                 print("No log yet · " + a["state"])
         if not follow or a["state"] in STOP:

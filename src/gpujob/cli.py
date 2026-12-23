@@ -51,23 +51,24 @@ from scheduler import (
 
 import cluster
 
+
 def parser():
     p = argparse.ArgumentParser(prog=PROGRAM, description="GPUJob · SSH GPU jobs, one node per run")
     p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--json", action="store_true", help="JSON result or JSON Lines for logs -f")
     sub = p.add_subparsers(dest="cmd", required=True)
-    s=sub.add_parser("discover")
-    s.add_argument("--ssh-config",default="")
+    s = sub.add_parser("discover")
+    s.add_argument("--ssh-config", default="")
     s.add_argument("--check")
-    s=sub.add_parser("add")
+    s = sub.add_parser("add")
     s.add_argument("name")
     s.add_argument("--ssh")
-    s.add_argument("--ssh-config",default="")
-    s.add_argument("--local-name",default="local")
+    s.add_argument("--ssh-config", default="")
+    s.add_argument("--local-name", default="local")
     s.add_argument("--local-work")
     s.add_argument("--work")
-    s.add_argument("--allow-root-fs",action="store_true")
-    s.add_argument("-y","--yes",action="store_true")
+    s.add_argument("--allow-root-fs", action="store_true")
+    s.add_argument("-y", "--yes", action="store_true")
     sub.add_parser("servers")
     sub.add_parser("remove").add_argument("name")
     s = sub.add_parser("init")
@@ -83,32 +84,46 @@ def parser():
     s.add_argument("--allow-root-fs", action="store_true")
     s = sub.add_parser("service")
     s.add_argument("op", choices=["start", "stop", "restart", "status", "foreground"])
+
     def env_flags(s):
-        s.add_argument("--env-mode",choices=["auto","mapped","pack","rebuild","docker"])
+        s.add_argument("--env-mode", choices=["auto", "mapped", "pack", "rebuild", "docker"])
         s.add_argument("--wheelhouse")
         s.add_argument("--image")
+
     for cmd in ("env", "resource"):
         s = sub.add_parser(cmd)
-        s.add_argument("op", choices=["list", "add"] + (["push"] if cmd == "resource" else ["inspect","map","unmap","check","cache","prune","sync","builder"]))
-        if cmd=="env":
+        s.add_argument(
+            "op",
+            choices=["list", "add"]
+            + (
+                ["push"]
+                if cmd == "resource"
+                else ["inspect", "map", "unmap", "check", "cache", "prune", "sync", "builder"]
+            ),
+        )
+        if cmd == "env":
             env_flags(s)
             s.add_argument("--env")
-            s.add_argument("--budget",action="append",default=[])
-            s.add_argument("--require",action="append",default=[])
-            s.add_argument("--replace",action="store_true")
-            s.add_argument("--apply",action="store_true")
+            s.add_argument("--budget", action="append", default=[])
+            s.add_argument("--require", action="append", default=[])
+            s.add_argument("--replace", action="store_true")
+            s.add_argument("--apply", action="store_true")
         s.add_argument("name", nargs="?")
-        if cmd=="env":s.add_argument("target",nargs="?")
+        if cmd == "env":
+            s.add_argument("target", nargs="?")
         s.add_argument("--local")
         s.add_argument("--node", action="append", default=[])
         if cmd == "resource":
             s.add_argument("--to")
             s.add_argument("--manifest")
-    s=sub.add_parser("map")
-    s.add_argument("op",choices=["add","list","check","remove"])
-    s.add_argument("name",nargs="?");s.add_argument("source",nargs="?")
-    s.add_argument("dest",nargs="*");s.add_argument("--node")
-    s.add_argument("--sample",type=int);s.add_argument("--manifest")
+    s = sub.add_parser("map")
+    s.add_argument("op", choices=["add", "list", "check", "remove"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("source", nargs="?")
+    s.add_argument("dest", nargs="*")
+    s.add_argument("--node")
+    s.add_argument("--sample", type=int)
+    s.add_argument("--manifest")
     s = sub.add_parser("project")
     s.add_argument("op", choices=["list", "add", "remove", "show"])
     s.add_argument("name", nargs="?")
@@ -143,8 +158,8 @@ def parser():
         s.add_argument("--verify", choices=["quick", "strict"], default="quick")
         s.add_argument("--launcher", choices=["python", "torchrun", "bash", "argv"])
         env_flags(s)
-        for flag in ("input","manifest","budget","path-env","exclude"):
-            s.add_argument("--"+flag,action="append",default=[])
+        for flag in ("input", "manifest", "budget", "path-env", "exclude"):
+            s.add_argument("--" + flag, action="append", default=[])
         s.add_argument("--env")
         s.add_argument("--dry-run", action="store_true")
         if cmd == "run":
@@ -304,23 +319,30 @@ def inspect_nodes(a):
 
 def run_cli(a):
     cmd = a.cmd
-    if cmd=='discover':return cluster.discover(a)
-    if cmd=='add':return cluster.add(a)
-    if cmd=='servers':return {k:n['volume']['work'] for k,n in nodes().items()}
-    if cmd=='remove':return cluster.remove(a.name)
+    if cmd == "discover":
+        return cluster.discover(a)
+    if cmd == "add":
+        return cluster.add(a)
+    if cmd == "servers":
+        return {k: n["volume"]["work"] for k, n in nodes().items()}
+    if cmd == "remove":
+        return cluster.remove(a.name)
     if cmd == "init":
         info = init_root(a.name, a.work, a.allow_root_fs)
         schema()
         return dict(node=info["name"], work=info["volume"]["work"])
-    if cmd=="env" and a.op=="inspect":
+    if cmd == "env" and a.op == "inspect":
         import environments
+
         return environments.cli(a)
     work()
-    if cmd=="env" and a.op not in ("add","list"):
+    if cmd == "env" and a.op not in ("add", "list"):
         import environments
+
         return environments.cli(a)
-    if cmd=="map":
+    if cmd == "map":
         import mappings
+
         return mappings.manage(a)
     if cmd == "node":
         if a.op == "list":
@@ -328,7 +350,8 @@ def run_cli(a):
         if a.op == "add":
             need(a.work, "provide --work")
         alias = name(a.name)
-        if a.op=="update":need(not cluster.active(alias),"worker has unfinished jobs","BUSY")
+        if a.op == "update":
+            need(not cluster.active(alias), "worker has unfinished jobs", "BUSY")
         host = nodes()[alias]["ssh"] if a.op == "update" else a.ssh or alias
         n = provision(alias, host, a.work, a.ssh_config, a.allow_root_fs, a.op == "update")
         return dict(node=alias, work=n["volume"]["work"])
@@ -369,9 +392,11 @@ def run_cli(a):
     if cmd in ("status", "doctor"):
         return inspect_nodes(a)
     if cmd in ("plan", "run"):
-        if cmd=="run" and not a.dry_run:
+        if cmd == "run" and not a.dry_run:
             from worker import lock
-            with lock(CFG/"register.lock",True):return submit(a)
+
+            with lock(CFG / "register.lock", True):
+                return submit(a)
         return submit(a)
     if cmd == "jobs":
         return [public(v) for v in rows()[::-1][: None if a.all else 15]]
@@ -471,7 +496,7 @@ def display(a, out):
             or (a.cmd in ("collect", "wait") or a.cmd == "run" and a.wait and not a.dry_run)
             and out["state"] != "success"
         )
-        result = {"schema":1,"version":VERSION,"ok": not failed, "data": out}
+        result = {"schema": 1, "version": VERSION, "ok": not failed, "data": out}
         if failed:
             result["error"] = dict(
                 code=out.get("code") or "INCOMPLETE",
@@ -480,11 +505,14 @@ def display(a, out):
             )
         print(json.dumps(result, ensure_ascii=False))
         return
-    if a.cmd=='add':
-        print(out['name'], "ready",out["inventory"]["cpu"],out["work"],"·",out['next']);return
-    if a.cmd=='discover':
-        for row in out['hosts']: print(row['ssh'],row['state'],','.join(row['registered']))
-        print(out['next']);return
+    if a.cmd == "add":
+        print(out["name"], "ready", out["inventory"]["cpu"], out["work"], "·", out["next"])
+        return
+    if a.cmd == "discover":
+        for row in out["hosts"]:
+            print(row["ssh"], row["state"], ",".join(row["registered"]))
+        print(out["next"])
+        return
     if a.cmd in ("status", "doctor"):
         for n in out["nodes"]:
             if "error" in n:
@@ -522,11 +550,30 @@ def display(a, out):
         if "id" not in out:
             print("Source", out["source_files"], "files,", out["source_bytes"], "bytes")
         if out.get("environment"):
-            e=out["environment"];b=out["budget"]
-            print("Environment",e["method"],"·",e["origin"],"·",("ready" if e["ready"] else "preparation needed"),"· target bytes incl reserve",b["target_bytes"],"· ETA unknown")
+            e = out["environment"]
+            b = out["budget"]
+            print(
+                "Environment",
+                e["method"],
+                "·",
+                e["origin"],
+                "·",
+                ("ready" if e["ready"] else "preparation needed"),
+                "· target bytes incl reserve",
+                b["target_bytes"],
+                "· ETA unknown",
+            )
+            print(
+                "Logical upload estimate (bytes)",
+                b.get("estimated_upload"),
+                "· cache hits",
+                b.get("cache_hits"),
+            )
         if "inputs" in out:
-            m=out["inputs"]
-            print(f"Direct {m['direct_files']} files ({m['direct_bytes']} B), upload inputs {m['staged_bytes']} B · missing {m['missing']} · conflicts {m['conflicts']}")
+            m = out["inputs"]
+            print(
+                f"Direct {m['direct_files']} files ({m['direct_bytes']} B), upload inputs {m['staged_bytes']} B · missing {m['missing']} · conflicts {m['conflicts']}"
+            )
         for w in out["warnings"][:6]:
             print("Warning:", w, file=sys.stderr)
         return
@@ -568,7 +615,9 @@ def display(a, out):
 def main():
     raw = sys.argv[1:]
     if not raw:
-        print(f"{PROGRAM} {VERSION} · {PROGRAM} discover → {PROGRAM} add SSH_ALIAS → {PROGRAM} run SCRIPT --on SSH_ALIAS:cpu --wait\n{PROGRAM} status | jobs | logs ID | result ID | --help")
+        print(
+            f"{PROGRAM} {VERSION} · {PROGRAM} discover → {PROGRAM} add SSH_ALIAS → {PROGRAM} run SCRIPT --on SSH_ALIAS:cpu --wait\n{PROGRAM} status | jobs | logs ID | result ID | --help"
+        )
         return 0
     cut = raw.index("--") if "--" in raw else len(raw)
     front, extra = raw[:cut], raw[cut + 1 :]
@@ -604,11 +653,47 @@ def main():
             message = "unknown name or missing field " + str(e)
         else:
             message = str(e)
-        action=PROGRAM+" "+{"CONFIG":"add SSH_ALIAS","ENV":"env list","DEPENDENCY":"env inspect","SOURCE_ENV":"env inspect","PORTABILITY":"env inspect","DOCKER":"env inspect","BUDGET":"map list","VIEW":"map list","LOCK":"env inspect","MISSING":"--help","BUILD":"env cache"}.get(code,"") if code in ("CONFIG","ENV","DEPENDENCY","SOURCE_ENV","PORTABILITY","DOCKER","BUDGET","VIEW","LOCK","MISSING","BUILD") else hint(code)
+        action = (
+            PROGRAM
+            + " "
+            + {
+                "CONFIG": "add SSH_ALIAS",
+                "ENV": "env list",
+                "DEPENDENCY": "env inspect",
+                "SOURCE_ENV": "env inspect",
+                "PORTABILITY": "env inspect",
+                "DOCKER": "env inspect",
+                "BUDGET": "map list",
+                "VIEW": "map list",
+                "LOCK": "env inspect",
+                "MISSING": "--help",
+                "BUILD": "env cache",
+            }.get(code, "")
+            if code
+            in (
+                "CONFIG",
+                "ENV",
+                "DEPENDENCY",
+                "SOURCE_ENV",
+                "PORTABILITY",
+                "DOCKER",
+                "BUDGET",
+                "VIEW",
+                "LOCK",
+                "MISSING",
+                "BUILD",
+            )
+            else hint(code)
+        )
         if js:
             print(
                 json.dumps(
-                    dict(schema=1,version=VERSION,ok=False, error=dict(code=code, message=message, next=action)),
+                    dict(
+                        schema=1,
+                        version=VERSION,
+                        ok=False,
+                        error=dict(code=code, message=message, next=action),
+                    ),
                     ensure_ascii=False,
                 )
             )

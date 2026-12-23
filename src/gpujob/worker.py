@@ -503,8 +503,9 @@ def monitor(w, r, p, proof, port):
         TEMP=str(r / "tmp"),
     )
     if p.get("route"):
-        argv=companion().routed(r,p,argv,env)
-    if p.get("image"):argv=companion().docker_argv(r,p,env,argv)
+        argv = companion().routed(r, p, argv, env)
+    if p.get("image"):
+        argv = companion().docker_argv(r, p, env, argv)
     meta = r / "meta"
     with (r / "logs/run.log").open("ab", buffering=0) as log:
         worker = sp.Popen(
@@ -534,13 +535,15 @@ def monitor(w, r, p, proof, port):
                 reason = "cancelled"
             if not reason and p["timeout"] and now - proof["time"] > p["timeout"]:
                 reason = "timeout"
-            if reason and p.get("image") and rc is None:companion().container(p["id"],"stop")
+            if reason and p.get("image") and rc is None:
+                companion().container(p["id"], "stop")
             if not reason and p["cards"] and now - last >= 8:
                 last = now
                 try:
                     devices = observe()
                     own = descendants(os.getpid())
-                    if p.get("image"):own.update(companion().container(p["id"],"pids"))
+                    if p.get("image"):
+                        own.update(companion().container(p["id"], "pids"))
                     conflict = False
                     for i, u in zip(p["cards"], p["uuids"]):
                         v = devices[i]
@@ -565,7 +568,8 @@ def monitor(w, r, p, proof, port):
                 sent = now
             write(meta / "heartbeat", dict(time=now, pid=worker.pid, birth=started, reason=reason))
             time.sleep(1)
-        if p.get("image"):companion().container(p["id"],"wait")
+        if p.get("image"):
+            companion().container(p["id"], "wait")
         return reason or ("success" if rc == 0 else "failed"), rc
 
 
@@ -607,10 +611,12 @@ def supervise_locked(w, r, m, j):
         plan = read(m / "plan")
         need(digest(plan) == read(m / "launch") and plan["id"] == j, "plan mismatch")
         verify(r / "files", plan["files"])
-        if plan.get("environment"):companion().prelaunch(w,plan)
+        if plan.get("environment"):
+            companion().prelaunch(w, plan)
         for x in plan["resources"].values():
             verify_resource(w, x, plan["strict"])
-        for x in plan.get('route',{}).get('verified',{}).values():verify_resource(w,x,True,False)
+        for x in plan.get("route", {}).get("verified", {}).values():
+            verify_resource(w, x, True, False)
         capacity(w, plan["peak"], plan["reserve"])
         guards = []
         for u in sorted(plan["uuids"]):
@@ -803,18 +809,22 @@ def state(r):
 
 
 def companion():
-    if __name__=="__main__":sys.modules["worker"]=sys.modules[__name__]
-    if str(HERE) not in sys.path:sys.path.insert(0,str(HERE))
+    if __name__ == "__main__":
+        sys.modules["worker"] = sys.modules[__name__]
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
     import agentops
+
     return agentops
+
 
 def dispatch(c, q):
     w = guard(c)
     op = q["op"]
     if "volume" in q:
         need(q["volume"] == digest(c), "worker volume identity mismatch", "IDENTITY")
-    if op=="inventory" or op.startswith(("map_","env_")):
-        return companion().dispatch(w,q)
+    if op == "inventory" or op.startswith(("map_", "env_")):
+        return companion().dispatch(w, q)
     if op == "probe":
         env = q.get("python", "python3")
         py = shutil.which(env)
@@ -852,10 +862,14 @@ def dispatch(c, q):
                 "SITE",
             )
         return dict(
+            cached=companion().dispatch(w, dict(op="map_cache", files=q["code"]))["hits"]
+            if q.get("code")
+            else [],
             host=c["host"],
             arch=platform.machine(),
             work=str(w),
-            free=shutil.disk_usage(str(w)).free,inodes=os.statvfs(str(w)).f_favail,
+            free=shutil.disk_usage(str(w)).free,
+            inodes=os.statvfs(str(w)).f_favail,
             python=py,
             rsync=bool(shutil.which("rsync")),
             devices=snapshot() if q.get("gpu") else [],
