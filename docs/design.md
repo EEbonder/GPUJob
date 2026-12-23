@@ -1,5 +1,9 @@
 # Architecture and limits
 
+## 5.1 additions
+
+The controller now separates alias enumeration (cluster.py), SHA-256 file resolution (mappings.py) and environment policy (environments.py). A worker companion (agentops.py) probes native interpreters, prepares private venvs and checks remote files. Both the controller and the worker support ordinary users. No separate dispatcher is added. A queued request may pass through preparing without GPU reservations. Environment publications have a verified content marker. Tool-owned cache removal checks references. Plans include schema 1, estimated logical payloads and unknowns. See [the current manual](guide.zh-CN.md) for caveats.
+
 - `cli.py` exposes human and JSON responses. `project.py` resolves a script, raw argv or a named task, freezes selection rules and chooses a node.
 - `config.py` manages the private TOML registry and uses OpenSSH with pinned host keys, no agent forwarding and no interactive fallback. A Python worker is installed under the remote user's home. Transfer uses rsync over SSH with explicit NUL-separated file lists and partial files.
 - `scheduler.py` records requests in a single SQLite ledger and atomic per-job files. It serializes allocation with flock and polls at most five operations concurrently. A dedicated tmux session survives a disconnected client. `worker.py` runs independently of SSH, checks the mount, marker, host, UID, file digests and GPU UUIDs. A detached supervisor monitors children and releases file locks on process exit. No worker database or permanent remote server is needed.

@@ -1,5 +1,9 @@
 # Projects and common inputs
 
+## Quick path for 5.1
+
+Use `gpujob map add samples /local/data worker:/peer/data` once. File arguments such as `--image /local/data/a.jpg` can then be translated by hash. See [the subset example](../examples/subset/README.md) for mixed direct and private inputs. The versioned resource mechanism below remains available for named, immutable manifests. Environment variables or project profiles can select a registered interpreter. A project without a mapping can use an active portable virtual environment or an offline target rebuild.
+
 Run from a project root. GPUJob searches upward for a registered source or a single gpujob.toml (also .gpujob.toml), stopping at the Git boundary. With no match the current directory is the root. Pass the script path relative to the current directory. The default execution directory is the snapshot root.
 
 ## Share existing files or send once

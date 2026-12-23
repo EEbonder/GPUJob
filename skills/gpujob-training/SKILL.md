@@ -1,13 +1,13 @@
 ---
 name: gpujob-training
-description: 用 GPUJob 跨项目查 GPU、接入项目、在指定服务器按编号或自动选择任意 N 张空闲显卡、提交单机多卡训练或推理、查日志、排队、取消、恢复调度、回收和核验结果。适用于“用 A100 上四张空闲卡训练当前模型”“看 A800 的卡”和自然语言远程作业请求。查询、预检、登记和讨论本身不授权提交。
+description: Install and use GPUJob 5.1 for GPU status, remote Python training and inference, SSH node onboarding, shared files, environment migration, job monitoring, recovery and collection. 用于查卡、选空闲卡、按卡号训练推理、公共资源映射、环境迁移及作业管理。查询、讨论、预检不授权提交。
 ---
 
-# GPUJob
+# GPUJob 5.1
 
-1. 先分清意图和版本。遵守项目与用户级约定。用 `command -v gpujob` 和 `gpujob --version` 核实入口。若并行部署且用户指定 V5，检查 `gpujob5 --version` 并在下文替换命令名。V5 用数字 ID。旧作业、旧版流式检查点或发布协议留在原入口，查对应版本手册，不套用新版命令或自动重跑。
-2. 只问占用时只查 `gpujob status --json`，分别报告空闲物理编号、忙碌和不可达节点。查询、讨论和只读预检均不提交。管理作业先按 ID 查询，参考 [操作和恢复](references/operations.md)。
-3. 运行前查 `pwd -P`、项目根、AGENTS.md、README、入口脚本、环境和实验参数。用 `gpujob project list --json` 按绝对路径匹配，复核已有配置和实际依赖。一次性脚本可直接运行。需要持久接入时依 [项目接入](references/profiles.md) 在项目外自动登记并复用，保护原始脚本与公共数据。仅预检不写配置。
-4. “用 A100 上四张空闲显卡”对应 `--on a100:auto:4 --busy queue`。允许编号不连续，数量不足留在原节点等待。指定 0–3 用 `a100:0-3`。只在明确允许任一节点时用 `auto:4`。分派两个实验要分别提交，严禁跨节点拼卡。
-5. 用 `gpujob plan train.py --on a100:auto:4 --json` 核对真实入口、启动方式、环境、资源、临时输入、输出和告警。预检和提交使用相同参数。脚本要求 torchrun 时按脚本配置或本次显式指定。不得按卡数猜测启动器、模型、入口、续训点或实验参数。只问缺失且影响执行的信息。
-6. 接到明确的执行授权，条件齐备时直接用 `run` 提交。暂时缺卡按约定排队。保留受理 ID，长任务交给调度器。不要用 SSH、手写选卡循环或清理脚本替代 GPUJob。结束时核对实际卡号、退出码、结果、回执和清理状态，区分未完成、已回收和已清理。
+1. 按用户和项目约定核实入口。下文用 `gpujob` 表示已确认的 5.1 命令。并行试用可指定 `gpujob51`，先核对 `--version`，绝不要把旧作业交给新队列。安装或接入服务器时读 [接入](references/profiles.md)。
+2. 只查状态时只调用该入口的 `status --json`，按节点报告空闲物理卡、预留和不可达。不要提交、登记、构建或自动修复。只预检使用 `plan --json`，明确哪些准备尚未完成。
+3. 运行前查看当前路径、项目根、AGENTS.md、README、入口、参数、已有环境、输入与输出。一次性运行直接给脚本或完整命令，不要求用户写 TOML。已有登记用 `project list --json`、`project show NAME --json` 核实并复用。须持久登记时遵循 [配置约定](references/profiles.md)，只在授权范围写外部配置。
+4. “在 A100 上任选四张空闲卡”用 `--on a100:auto:4`，允许不连续，不足时原机排队。指定 0–3 用 `a100:0-3`。只有明确允许任意一台机器才用 `auto:4`。单个任务不跨机拼卡。按项目真实约定决定是否加 torchrun，不推断训练参数或改写业务脚本。
+5. 先核实 map、env、plan 的资源、依赖、预算、执行命令和告警。缺模型身份、训练入口、实验设置或超出许可时只问缺项。授权明确且条件齐备才以相同参数 `run`，用唯一 `--key` 避免重发，保存数字 ID。不要自行编写 SSH 同步、环境迁移、选卡或清理服务。
+6. 长任务交给 GPUJob。按 [命令与恢复](references/operations.md) 核对真实分配、退出码、结果文件、回执和清理。区分排队、环境准备、训练、回收和未核实状态。调度恢复不得代替训练脚本的断点续训。

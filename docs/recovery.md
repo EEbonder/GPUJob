@@ -1,5 +1,12 @@
 # Troubleshooting
 
+## 5.1 preparation failures
+
+- **PORTABILITY / SOURCE_ENV**. Inspect the active Python with `gpujob env inspect`. Use `gpujob env check NAME` or map a verified target. Keep binary-only dependencies on a compatible platform.
+- **DEPENDENCY / LOCK / BUILD**. Supply a complete exact requirements.lock and a trusted directory of target wheels. Verify with `gpujob env sync worker --env-mode rebuild --wheelhouse ./gpujob-wheels`. A modified lock or interpreter calls for a new request.
+- **DOCKER**. Check `docker info` for existing rootless access and local images. Use an approved mapped interpreter instead if appropriate. Never grant the daemon socket to a job.
+- **BUDGET / VIEW**. Review `gpujob map list` and narrow the manifest. Use a file path or GPUJOB_PATHS when a directory cannot represent the exact input. Check origin and target permissions. Do not treat a missing mount as an absent file.
+
 First run `gpujob show 7 --json` and `gpujob logs 7`. Use the actual numeric ID. `wait` and `collect` default to 120 seconds of client waiting. A client timeout leaves execution untouched.
 
 | Symptom | Meaning and action |

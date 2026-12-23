@@ -1,4 +1,102 @@
-# GPUJob V5 使用手册
+# GPUJob 5.1.0rc1 使用手册
+
+## 首次运行
+
+安装见 [安装指南](../INSTALL_FOR_AGENT.md)。已有受信任的 SSH 别名 worker 时，安装后只需两条主要命令。使用源码包提供的 hello.py，无需 AI、项目登记或 TOML。
+
+```bash
+gpujob add worker -y
+(cd examples/hello && gpujob run hello.py --on worker:cpu --wait)
+```
+
+不知道别名时先执行 `gpujob discover`。只解析当前用户显式 Host、常规 Include 和重复项，跳过模式与否定别名，不运行 Match exec，不做网络扫描。相对 Include 按用户 ~/.ssh 目录解析。`discover --check worker` 才发起指定目标核验。只用可信 SSH 配置。`servers` 查已登记路径，`status -v` 查占用。默认严格检查主机密钥，禁止转发。Windows 上能连接的别名需要在主机上另有可用配置。
+
+```bash
+gpujob discover --ssh-config "$HOME/.ssh/lab.conf"
+gpujob add worker --ssh lab-box --ssh-config "$HOME/.ssh/lab.conf" --local-name main --local-work /data/me/gj --work /mnt/storage/me/gj -y
+gpujob servers
+gpujob doctor worker
+```
+
+这是首次接入的另一种写法。默认控制端节点名 local，默认工作根在各端用户目录 `~/gpujob-work`，并行名称改为对应的 `~/入口名-work`。优先选已挂载数据盘下的新目录。已有目录、信任或挂载异常必须先核实。`-y` 跳过可选的映射向导，非交互和 JSON 模式不会等待输入。重复 add 会检查已登记的服务器并复用。`remove worker` 只注销目标，存在活动或未回收任务时阻止操作，旧结果、资源和执行器仍保留。恢复同名登记要指向原机器。
+
+## 看懂一次预检
+
+```bash
+gpujob plan train.py --on worker:auto:4 --json
+gpujob run train.py --on worker:auto:4 --dry-run
+gpujob run train.py --on worker:auto:4 -- --epochs 5
+```
+
+plan 不发送输入、不装环境、不提交、不启动调度。读取实际依赖摘要和 SSH 探测可能需要时间。`--` 后参数原样传递，原程序若有同名参数请放在分隔符后。支持从项目子目录发起，脚本相对当前目录定位，默认保留调用目录，配置可显式指定 cwd。输出目录相对于项目根，建议从程序读取 GPUJOB_OUTPUT。仅在明确需要时选择 torchrun。
+
+| JSON 字段 | 含义 |
+|---|---|
+| schema、version、ok、error | 接口版本、程序版本、操作成功与结构化错误 |
+| data.node、cards、logical、reservations | 候选节点、物理卡、进程内逻辑编号和工具内部预留 |
+| data.decisions、cwd、command、outputs | 选择来源、工作目录、启动命令、输出 |
+| data.environment | 解释器来源、平台、ABI、框架版本差异、指纹、缓存、构建方式和准备状态 |
+| data.inputs、resolution | 路径依赖总量、直读、缺失、冲突、额外传输及前 20 个解析示例 |
+| data.budget | 两端容量、inode、保留量、上传估计、构建预留和缓存命中 |
+| show 的 stats | 实际调度阶段耗时、文件逻辑字节、rsync 统计和实际准备记录 |
+
+`ready=false` 表示尚需准备。文件逻辑字节不包含 SSH 协议开销。rsync 的传输统计与网卡计数口径不同。时间、其他作业峰值、镜像层和断点轮换若为 null 表示未知。控制端工作根和目标根均需有足够空间，另用 `df -h` 和 `df -i` 核对，尤其要核对 Docker 独立存储盘。
+
+## 根映射、逐文件选择与限额
+
+```bash
+gpujob map add photos /data/photos worker:/mnt/photos
+gpujob map add photos /data/photos other:/vol/photos
+gpujob map list
+gpujob map check photos --node worker
+gpujob map check photos --node worker --sample 5
+gpujob map check photos --node worker --manifest /path/to/list.txt
+gpujob run infer.py --on worker:cpu -- --image /data/photos/a.jpg
+gpujob run --on worker:cpu --manifest photos=/path/to/list.txt -- python read_subset.py
+```
+
+无参数的 `map add` 可交互登记。目录必须已存在，首次只核对路径、权限和文件系统，不创建远程数据目录。允许嵌套映射，按目录完整边界取最长匹配。禁止重复根、软链接、路径穿越及工作根重叠。`map remove photos --node worker` 仅移除该节点登记，不删除目录。版本化 `resource` 适合需冻结一份清单或显式推送的完整资源，保留原接口。
+
+- `--input PATH` 可重复，指定文件或明确的有限子树。`--manifest [映射名=]路径` 可重复。纯文本逐行写相对路径，JSONL 每行可写 `{"path":"a.jpg","size":4,"sha256":"完整摘要"}`。JSON 文件也可使用相对路径到 `[字节,摘要]` 的字典。命名清单相对源映射根，未命名的相对清单所在目录。清单原文不改动。不要把整库作为临时输入。
+- 核验使用完整 SHA-256，分批向目标发送摘要，匹配项直接打开 B 上的原件，缺件与同名冲突使用作业私有副本，原件不变。路径检查或抽样结果不能证明其余内容一致。提交时冻结输入内容摘要和映射，之后源文件变化导致补传校验失败。清单读取上限 64 MiB，最多一百万条引用、十五万个唯一文件，另有元数据大小上限。
+- `GPUJOB_PATHS` 指向私有 JSON，对应关系是源端绝对文件名到作业可读文件名。多个 rank 或分支可以读取同一张表。示例见 [read_subset.py](../examples/subset/read_subset.py)。不把有额外样本的公共根假装成精确子集。需要枚举单一目录的程序请改用已有逐文件入口或单独评估私有副本。工具不会静默重组整库。
+- 常见文件参数、`--path-env IMAGE_FILE`、项目 vars、项目内 `--config settings.json` 的已映射路径可按任务解析。配置改写生成私有 JSON。脚本中的部分字面量 open / Path 路径在系统 Python 的 CPU 任务上可用 bwrap 按文件只读绑定，环境和硬件不支持时先改用参数。动态字符串、任意框架配置、源码和冻结清单都不会被全局替换。普通主机路径不提供权限隔离。
+- 默认按逻辑 MiB 限制 data 64、model 32、code 128、env 256。`--budget photos=128` 可对命名映射的补传单独指定上限，`--budget model=64` 只针对临时模型；请只在获得许可后提高。超限时先添加映射、缩小依赖，或取消。直读原件不计上传额度。`--exclude '*.tmp'` 追加排除模式。明确传入 `--include` 才能带上默认忽略文件，敏感路径仍受保护。
+- `map` 轻量匹配和 `resource` 版本注册分别统计。公共数据访问权限由账号和文件系统决定。除已明确采用的只读挂载外，请用系统权限保护原件，任务本身仍是受信任的用户代码。
+
+## 环境如何选择
+
+```bash
+gpujob env inspect
+gpujob env map torch worker:/remote/env/bin/python --local /local/env/bin/python
+gpujob env list
+gpujob env check torch
+gpujob plan train.py --on worker:0 --env torch
+gpujob env builder worker /remote/python312/bin/python
+gpujob env sync worker --env-mode rebuild --wheelhouse ./gpujob-wheels --require my_package
+gpujob env cache worker
+gpujob env prune worker FINGERPRINT
+```
+
+`env map` 无参数可启动向导，更新加 `--replace`，解除用 `env unmap torch worker`。`env builder` 指定已有的目标端 Python，仅作构建起点，不在其中装包。源端优先识别 VIRTUAL_ENV、CONDA_PREFIX 和 PATH 中的业务 Python。显式名称、项目声明及唯一登记优先。无激活、无锁且无指定依赖时使用节点系统 Python。系统版本不一定相同，务必核对预检。多个登记无法判定时用 `--env NAME`。关键模块可由 requires 声明，缺模块或解释器不可用时不会偷偷降级。
+
+| 模式 | 行为 |
+|---|---|
+| auto | 按已登记映射、已验证缓存、可迁移纯 Python venv、已锁定镜像、目标原生重建的条件选择 |
+| mapped | 强制已登记解释器，缺失即报错 |
+| pack | 仅限同平台同 ABI 的可迁移纯 Python venv，检查链接、原生库、路径前缀和非可移植文件，再将包移至新建隔离环境 |
+| rebuild | 目标原生 Python 创建私有 venv，使用目标架构本地 wheel。跨架构禁止直接搬解释器或 .so |
+| docker | 实验性后端。要求已有 rootless Docker、本地已验证的同架构基础镜像摘要和空间。强制模式失败不会换后端 |
+
+重建从项目的 requirements.lock 或 requirements.txt 读取完整 `name==version` 清单。缺锁时从可识别的纯 Python 环境提取包版本。项目根的 gpujob-wheels 或显式 --wheelhouse 只放获准的目标平台 wheel，包含所有依赖。安装使用本地离线源，不解析远端网址。必需的 Python 主次版本、解释器、ensurepip、包或动态库缺失需先补齐。未提供可移植锁的 Conda 二进制、editable 本地源码、CUDA 扩展和需要编译的包，优先映射已验证目标环境或先准备匹配 wheel。不会自动编译任意源码。正常情况下只需配置一次解释器映射。
+
+环境准备在计算预留之前，按指纹互斥并复查就绪标记。环境失败请查 `show ID --json`，修复后 `recover ID`，关键依赖发生变化应提交新请求。`env cache` 给出实测占用，`env prune NODE FINGERPRINT` 只预览。确需清理且无引用时才加 `--apply`。工具保守地保护该节点所有未完成、待核实和待回收任务，拒绝自动删镜像。保留的中断构建目录需人工核实。
+
+Docker 参数为 `--env-mode docker --image repo@sha256:完整摘要`。当前只用本机已存在且已锁定的目标镜像。构建上下文仅含配方和符合精确版本的 wheel，禁用构建网络，运行时禁用网络、只读根、最小挂载、256 MiB 共享内存和获配 UUID。仅支持 rootless 守护进程将容器身份映射到宿主普通用户。没有访问权时不要更改用户组或开启高权限服务。Docker 和 GPU 容器需要单独现场验证。
+
+---
+
+## V5 兼容工作流
 
 GPUJob 在主机上接收命令，将一个作业放在一台 Linux 机器上执行。可以让两台机器各跑不同的实验。单个作业始终在同一节点上使用一张或多张卡。全程使用普通用户权限，CLI 独立工作。
 

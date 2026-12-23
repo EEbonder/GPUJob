@@ -1,5 +1,25 @@
 # Side-by-side upgrade and rollback
 
+## 5.1 source lifecycle
+
+Prefer an independent name, for example `python3.11 install.py --user --name gpujob51`, and fresh work roots. There is no production database conversion. The target host gets a separate worker. Do not mix GPU allocations across installations.
+
+For a managed source installation with no outstanding jobs, stop only this instance. Keep an offline backup of the launcher, installation, registry, worker, SQLite backup and any state needed for rollback. The following sequence is for an approved upgrade of a **test** installation.
+
+```bash
+gpujob51 service status
+gpujob51 service stop
+python3.11 scripts/manage.py upgrade --name gpujob51
+python3.11 scripts/manage.py upgrade --name gpujob51 --apply
+gpujob51 node update worker
+gpujob51 service start
+gpujob51 doctor
+```
+
+Update each remote worker before running new commands. If the new service fails, drain it first. Run `python3.11 scripts/manage.py rollback --name gpujob51 --apply` then repeat the node update with the restored controller. The pointer and previous launcher are retained by the installer. Scripts refuse unmanaged paths or active services. Prior versions cannot consume new requests. Never downgrade across pending, retained or recovering work.
+
+For reversible removal run `python3.11 scripts/manage.py uninstall --name gpujob51`, review the path, then add `--apply`. This retires only the launcher and keeps the private release for recovery. Move its uninstalled-launcher back to its original entry path only if that path remains unoccupied. For pip installations use the same Python and `python -m pip uninstall gpujob` after verifying `python -m pip show gpujob`. Neither approach removes project files, work roots, caches or remote installations. Keep private settings and results for as long as necessary. For map or node deregistration use map remove / remove.
+
 ## From a previous major version
 
 1. Keep the old command, remote executable, registry, work roots and result history. Back up the old installation, config, manifests, user Skill, launcher and active state. Use SQLite's online backup API for the ledger. Verify integrity and archive digests. Let active jobs finish under their original version.
