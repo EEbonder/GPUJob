@@ -1,6 +1,10 @@
 # Troubleshooting
 
-## 5.1 preparation failures
+[中文环境排错与恢复](environments.zh-CN.md#遇到错误)
+
+Use `gpujob show ID --json` and `gpujob logs ID --stderr` for new jobs. Inspect `exit_code`, `failure_stage`, workspace and delivery independently. A process traceback alone is not proof of an environment error. Check the chosen executable, selected devices, paths and transfer manifest before attributing a failure. Never restart training in response to a nonzero exit.
+
+## Preparation failures
 
 - **PORTABILITY / SOURCE_ENV**. Inspect the active Python with `gpujob env inspect`. Use `gpujob env check NAME` or map a verified target. Keep binary-only dependencies on a compatible platform.
 - **DEPENDENCY / LOCK / BUILD**. Supply a complete exact requirements.lock and a trusted directory of target wheels. Verify with `gpujob env sync worker --env-mode rebuild --wheelhouse ./gpujob-wheels`. A modified lock or interpreter calls for a new request.

@@ -7,7 +7,7 @@ import re
 import shlex
 import time
 from pathlib import Path as P
-from worker import mount, stamp, Problem, declared, need, read, rel, safe, signature, walk
+from worker import digest, mount, stamp, Problem, declared, need, read, rel, safe, signature, walk
 from config import ROOT, CFG, name, nodes, registry, resource, rpc, settings, toml, work
 
 SKIP = {
@@ -273,6 +273,11 @@ def build(a):
     need(launch in ("argv", "python", "torchrun", "bash"), "invalid launcher")
     need(not a.launcher or a.entry, "use --launcher with a script or named task")
     expr = a.on or opts.get("on", settings()["local"] + ":cpu")
+    import config
+
+    host, sep, rest = expr.partition(":")
+    if sep:
+        expr = config.node_key(host) + ":" + rest
     node, count, exact = targets(expr)
     need(launch != "torchrun" or count > 0, "torchrun needs GPUs")
     outputs = a.out or opts.get("outputs", ["outputs"])
@@ -374,7 +379,7 @@ def build(a):
             if expected:
                 pins[dst] = expected[k]
             extras.add(dst)
-    need(env == "system" or env in registry("env"), "unknown environment " + env, "ENV")
+
     bindings = opts.get("resources", {})
     variables = opts.get("vars", {})
     for k in list(bindings) + list(variables):
@@ -453,7 +458,7 @@ def build(a):
         code_fingerprints=fingerprints,
         categories=categories,
         routing=routing,
-        runtime=environments.freeze(root, a, a.env or opts.get("env"), opts),
+        runtime=environments.freeze(root, a, a.env or opts.get("env"), opts, launch, cmd),
         decisions=dict(
             target="cli" if a.on else "project" if opts.get("on") else "default",
             launcher="cli" if a.launcher else "project" if "launcher" in opts else "entry",
@@ -472,7 +477,7 @@ def build(a):
         exact=exact,
         env=env if (a.env or opts.get("env")) else "auto",
         bindings=bindings,
-        prefer=a.prefer,
+        prefer=config.node_key(a.prefer),
         busy=busy,
         requires=opts.get("requires", ["torch"] if launch == "torchrun" else []),
         warnings=warnings,
@@ -484,8 +489,11 @@ def candidate(data, reserved, strict_check=False):
     n, count, exact = targets(data["on"])
     ns = nodes()
     choices = [n] if n != "auto" else sorted(ns, key=lambda k: k != data["prefer"])
-    fallback = None
+    results = []
     errors = []
+    if "runtime" in data and "bound" in data["runtime"]:
+        choices = [k for k in choices if k in data["runtime"]["bound"]]
+        need(choices, "selected node disappeared", "ENV_CHANGED")
     for key in choices:
         try:
             node = ns[key]
@@ -503,7 +511,7 @@ def candidate(data, reserved, strict_check=False):
                 "probe",
                 python=py,
                 gpu=bool(count),
-                requires=data.get("requires", []) if ready else [],
+                requires=[],
                 code=data.get("code_fingerprints", {})
                 if node["ssh"] and not data["spec"].get("id")
                 else {},
@@ -515,6 +523,8 @@ def candidate(data, reserved, strict_check=False):
             )
             if node["ssh"]:
                 need(obs["rsync"], "rsync missing on " + key, "ENV")
+            if count and ctx:
+                ctx.update(driver_version=obs.get("driver_version"), cuda_runtime_verified=False)
             dev = obs["devices"]
             mask = data["mask"].split(",") if data["mask"] is not None else None
             pool = [
@@ -654,13 +664,41 @@ def candidate(data, reserved, strict_check=False):
                 spec=spec,
                 free=obs["free"],
             )
-            if not busy:
-                return result
-            fallback = fallback or result
+            results.append(result)
         except (Problem, OSError, KeyError) as e:
             if n != "auto":
                 raise
-            errors.append(str(e))
-    if fallback:
-        return fallback
-    raise Problem("NODE", " / ".join(errors) or "no usable nodes")
+            if getattr(e, "code", "") == "ENV_CHANGED" and data.get("runtime", {}).get("bound"):
+                raise
+            errors.append(e)
+    if not results:
+        for e in errors:
+            if hasattr(e, "details"):
+                raise e
+        raise Problem("NODE", " / ".join(map(str, errors)) or "no usable nodes")
+
+    def score(r):
+        ctx = r["runtime"] or {}
+        budget = r["spec"].get("budget", {})
+        return (
+            r["busy"],
+            not ctx.get("ready", True),
+            r["node"] != data["prefer"],
+            ctx.get("level") in ("PARTIAL", "INCOMPATIBLE"),
+            sum(budget.get("estimated_upload", {}).values()),
+            -r["free"],
+        )
+
+    chosen = min(results, key=score)
+    chosen["bound"] = {
+        r["node"]: dict(
+            path=r["runtime"]["python"],
+            fingerprint=r["runtime"]["fingerprint"],
+            reason=r["runtime"]["origin"],
+            authorized=r["runtime"]["authorized"],
+            node=digest(nodes()[r["node"]]["volume"]),
+        )
+        for r in results
+        if r["runtime"] and "probe_keys" in r["runtime"]
+    }
+    return chosen

@@ -50,6 +50,9 @@ from scheduler import (
 
 
 import cluster
+import selection
+import config
+import os
 import delivery
 
 
@@ -87,6 +90,11 @@ def parser():
     s.add_argument("op", choices=["start", "stop", "restart", "status", "foreground"])
 
     def env_flags(s):
+        s.add_argument(
+            "--strict-env",
+            action="store_true",
+            help="require pinned or source-matched key versions",
+        )
         s.add_argument("--env-mode", choices=["auto", "mapped", "pack", "rebuild", "docker"])
         s.add_argument("--wheelhouse")
         s.add_argument("--image")
@@ -99,13 +107,31 @@ def parser():
             + (
                 ["push"]
                 if cmd == "resource"
-                else ["inspect", "map", "unmap", "check", "cache", "prune", "sync", "builder"]
+                else [
+                    "inspect",
+                    "map",
+                    "unmap",
+                    "check",
+                    "cache",
+                    "prune",
+                    "sync",
+                    "builder",
+                    "info",
+                    "discover",
+                    "refresh",
+                    "root",
+                    "remember",
+                    "forget",
+                    "match",
+                    "diff",
+                ]
             ),
         )
         if cmd == "env":
             env_flags(s)
             s.add_argument("--env")
             s.add_argument("--budget", action="append", default=[])
+            s.add_argument("--entry", help="scope to a project entry or named task")
             s.add_argument("--require", action="append", default=[])
             s.add_argument("--replace", action="store_true")
             s.add_argument("--apply", action="store_true")
@@ -162,6 +188,9 @@ def parser():
         for flag in ("input", "manifest", "budget", "path-env", "exclude"):
             s.add_argument("--" + flag, action="append", default=[])
         s.add_argument("--env")
+        s.add_argument("--allow-prepare", action="store_true")
+        s.add_argument("--remember", choices=["entry", "project"])
+        s.add_argument("--no-input", action="store_true")
         s.add_argument("--dry-run", action="store_true")
         if cmd == "run":
             s.add_argument("--wait", action="store_true")
@@ -182,6 +211,9 @@ def parser():
         )
         if cmd == "logs":
             s.add_argument("-f", "--follow", action="store_true")
+            streams = s.add_mutually_exclusive_group()
+            for k in ("stdout", "stderr"):
+                streams.add_argument("--" + k, action="store_const", dest="stream", const=k)
             s.add_argument("-n", "--lines", type=int, default=40)
         if cmd in ("wait", "collect"):
             s.add_argument("--timeout", type=int, default=120)
@@ -278,8 +310,29 @@ def detail(i):
     if (d / "receipt").exists():
         z = read(d / "receipt")
         v.update(receipt=z["receipt"], files=len(z["files"]), archive=str(archive(a)))
+    end = v.get("ended", {})
+    if end:
+        v["exit_code"] = end.get("exit_code")
+        v["failure_stage"] = (
+            "tool"
+            if end.get("tool_error")
+            else "program"
+            if end.get("exit_code") and end.get("state") == "failed"
+            else end.get("state")
+            if end.get("state") != "success"
+            else None
+        )
+    elif a["code"]:
+        v["failure_stage"] = "preparation" if a["code"].startswith("ENV") else "tool"
     if a["code"]:
         v["next"] = hint(a["code"], i)
+        if a["code"] == "ENV_CHANGED":
+            v["next"] = (
+                PROGRAM
+                + " show "
+                + str(i)
+                + " --json (review environment before any new submission)"
+            )
         if a["code"] in ("EXTRA_ROOT", "INTERRUPTED"):
             v["next"] = f"{PROGRAM} rescue {i} files --to ./rescued-{i}"
         if a["code"] == "EXTRA" and "undeclared work files: " in a["note"]:
@@ -304,6 +357,7 @@ def detail(i):
 def inspect_nodes(a):
     selected = nodes()
     if a.node:
+        a.node = config.node_key(a.node)
         selected = {a.node: selected[a.node]}
     busy = blocked()
 
@@ -345,7 +399,7 @@ def run_cli(a):
 
         return environments.cli(a)
     work()
-    if cmd == "env" and a.op not in ("add", "list"):
+    if cmd == "env" and (a.op not in ("add", "list") or a.op == "list" and a.name):
         import environments
 
         return environments.cli(a)
@@ -405,8 +459,31 @@ def run_cli(a):
         if cmd == "run" and not a.dry_run:
             from worker import lock
 
-            with lock(CFG / "register.lock", True):
-                return submit(a)
+            while True:
+                try:
+                    with lock(CFG / "register.lock", True):
+                        return submit(a)
+                except Problem as exc:
+                    if (
+                        not getattr(exc, "details", {}).get("requires_choice")
+                        or getattr(a, "menu_selected", False)
+                        or (a.env and exc.code != "ENV_AMBIGUOUS")
+                        or a.json
+                        or a.no_input
+                        or not sys.stdin.isatty()
+                        or not sys.stdout.isatty()
+                        or any(
+                            os.getenv(k)
+                            for k in (
+                                "CI",
+                                "CODEX_THREAD_ID",
+                                "CODEX_SANDBOX",
+                                "GPUJOB_NONINTERACTIVE",
+                            )
+                        )
+                    ):
+                        raise
+                    selection.menu(a, exc)
         return submit(a)
     if cmd == "jobs":
         return [public(v) for v in rows()[::-1][: None if a.all else 15]]
@@ -421,7 +498,7 @@ def run_cli(a):
     if cmd == "show":
         return detail(a.id)
     if cmd == "logs":
-        return display_logs(a.id, a.lines, a.follow, a.json)
+        return display_logs(a.id, a.lines, a.follow, a.json, a.stream)
     if cmd == "wait":
         return detail(wait_for(a.id, a.timeout)["id"])
     if cmd == "cancel":
@@ -514,6 +591,25 @@ def display(a, out):
             )
         print(json.dumps(result, ensure_ascii=False))
         return
+    if a.cmd == "env" and a.op in ("list", "refresh", "discover") and a.name:
+        print(
+            out["node"],
+            "·",
+            "cached" if out["cached"] else "static inventory",
+            "· env info NODE NAME to verify",
+        )
+        for row in out["items"]:
+            print(
+                row["name"],
+                row["kind"],
+                row.get("python_hint", "?"),
+                row.get("packages", {}).get("torch", "-"),
+                row["status"],
+                row["path"],
+            )
+        for msg in out["warnings"]:
+            print("Warning:", msg, file=sys.stderr)
+        return
     if a.cmd == "add":
         print(out["name"], "ready", out["inventory"]["cpu"], out["work"], "·", out["next"])
         return
@@ -561,6 +657,33 @@ def display(a, out):
         if out.get("environment"):
             e = out["environment"]
             b = out["budget"]
+            print(
+                "Python",
+                e["source"]["exe"],
+                "→",
+                e["python"],
+                e.get("target", {}).get("python"),
+                e.get("level"),
+            )
+            for field in (
+                "missing",
+                "dependency_diff",
+                "framework_diff",
+                "limitations",
+                "unconfirmed",
+            ):
+                if e.get(field):
+                    print("Warning:", field, e[field], file=sys.stderr)
+            if not e["ready"]:
+                print(
+                    "Offline preparation",
+                    e["location"],
+                    "upload",
+                    e["upload_bytes"],
+                    "bytes · peak",
+                    e["peak"],
+                    "bytes · download 0 · existing env unchanged",
+                )
             print(
                 "Environment",
                 e["method"],
@@ -656,6 +779,9 @@ def main():
             return 4
         if a.cmd in ("collect", "wait") or a.cmd == "run" and a.wait and not a.dry_run:
             if out["state"] != "success":
+                rc = (out.get("ended") or {}).get("exit_code")
+                if a.cmd == "run" and rc:
+                    return rc if rc > 0 else 128 - rc
                 return 5
         return 0
     except KeyboardInterrupt:
@@ -698,11 +824,13 @@ def main():
             )
             else hint(code)
         )
+        action = getattr(e, "next", action)
         if js:
             print(
                 json.dumps(
                     dict(
                         schema=1,
+                        data=getattr(e, "details", {}),
                         version=VERSION,
                         ok=False,
                         error=dict(code=code, message=message, next=action),
@@ -711,6 +839,8 @@ def main():
                 )
             )
         else:
+            for row in getattr(e, "details", {}).get("candidates", [])[:12]:
+                print(row.get("path", ""), row.get("reason", ""), file=sys.stderr)
             print("E_" + code + " " + message + "  →  " + action, file=sys.stderr)
         return 4 if code in ("LINK", "NODE") else 3 if code in ("BUSY", "SPACE") else 2
 

@@ -30,7 +30,7 @@ from worker import (
 PROGRAM = os.environ.get("GPUJOB_PROGRAM", "gpujob")
 CFG = P(os.environ.get("GPUJOB_CONFIG", P.home() / ".config" / PROGRAM)).absolute()
 BIN = P(os.environ.get("GPUJOB_BIN", P.home() / ".local/bin" / PROGRAM))
-VERSION = "5.2.0rc1"
+VERSION = "5.3.0rc1"
 ROOT = P(os.environ["GPUJOB_ROOT"]) if "GPUJOB_ROOT" in os.environ else None
 DEFAULT_WORK = ROOT / "runtime" if ROOT else P.home() / (PROGRAM + "-work")
 LOG = ROOT / "logs/service.log" if ROOT else CFG / "service.log"
@@ -91,6 +91,17 @@ def nodes():
     ns = {p.stem: toml(p) for p in (CFG / "nodes").glob("*.toml")}
     need(settings()["local"] in ns, "no local node", "CONFIG")
     return ns
+
+
+def node_key(key):
+    if key in (None, "auto"):
+        return key
+    ns = nodes()
+    if key in ns:
+        return key
+    matches = [k for k in ns if k.casefold() == key.casefold()]
+    need(len(matches) == 1, "unknown or ambiguous node " + str(key) + "; check servers", "NODE")
+    return matches[0]
 
 
 def local():
@@ -155,7 +166,7 @@ def rpc(n, op, **data):
     return transport(
         ssh(n) + [n["ssh"], "/usr/bin/python3", "-I", "-B", addr(n)],
         encoded(q),
-        25 if op == "probe" else 14400,
+        25 if op in ("probe", "env_catalog", "env_root", "env_probe") else 14400,
     )
 
 
@@ -226,6 +237,7 @@ def provision(alias, host, root, sshconf="", allow=False, update=False):
     tmp = dict(ssh=host, ssh_config=sshconf)
     cluster = cfg["cluster"] + "-" + alias
     code = base64.b64encode((HERE / "worker.py").read_bytes()).decode()
+    scan = base64.b64encode((HERE / "envscan.py").read_bytes()).decode()
     companion = base64.b64encode((HERE / "agentops.py").read_bytes()).decode()
     # No command or path supplied by a job is evaluated by the login shell.
     script = """import base64,sys,os,json
@@ -246,6 +258,9 @@ try:
   v=ns['initialize'](%r,%r,%r)
   home.mkdir(parents=True)
   ns['write'](home/'node.json',v)
+ scan=home/'envscan.new'
+ scan.write_bytes(base64.b64decode(%r))
+ os.replace(str(scan),str(home/'envscan.py'))
  side=home/'agentops.new'
  side.write_bytes(base64.b64decode(%r))
  os.replace(str(side),str(home/'agentops.py'))
@@ -263,6 +278,7 @@ except Exception as e:
         root,
         cluster,
         allow,
+        scan,
         companion,
     )
     v = transport(ssh(tmp) + [host, "/usr/bin/python3", "-I", "-B", "-"], script.encode(), 45)[

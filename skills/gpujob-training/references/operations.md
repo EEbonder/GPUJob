@@ -27,3 +27,5 @@ JSON 看 schema、ok、data 或 error.code / message / next。plan 看 environme
 `gpujob jobs --all --json` 查现行队列。`gpujob history --json` 查迁移记录。`gpujob show v50:1 --json`、`gpujob logs v51:1`、`gpujob result v4:j... --path` 接受只读历史引用，使用实际 ref。不同版本编号不可互换。
 
 `gpujob result 7 --path` 是主机项目路径。`--to` 只在明确需要额外导出副本时用。回执目录里的 delivery.json 保存逐文件位置。对同名不同内容先核实旧文件归属，未获授权不挪动旧文件。通过 rescue 另存后按需 recover，检查远端状态再宣告完成。升级后核对 servers、doctor、环境、预检及独立会话。
+
+新版作业可用 `gpujob logs 7 --stdout` 和 `gpujob logs 7 --stderr` 查看分流日志。`gpujob show 7 --json` 返回退出记录和 failure_stage。保留实际命令、解释器、指纹、退出码、栈及结果路径，先核对路径映射、设备、环境变量和同步记录。不要把进程失败等同于准备失败。旧作业查看合并日志。

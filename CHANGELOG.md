@@ -1,5 +1,12 @@
 # Changelog
 
+## 5.3.0rc1
+
+- Resolve node-local Python by name, explicit alias or absolute path. Add scoped choices, read-only plans, structured ambiguity and terminal selection.
+- Prefer reuse. Preparation needs an explicit mode and consent. Existing `env sync` scripts that build must now include `--apply`. Review old profiles with pack, rebuild or docker before submitting.
+- Recheck identity before execution. Report dependency drift, add opt-in strict checks, split process streams and preserve the program exit status with `run --wait`. No automatic retries of business programs.
+- Update each worker before resuming submissions. Drain the queue before either upgrade or rollback. See [upgrade notes](docs/upgrade.md).
+
 ## 5.2.0rc1
 
 - Source installs use one configurable root and one replaceable app. The installer checks active processes and preserves one rollback copy.

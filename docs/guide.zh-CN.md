@@ -1,4 +1,4 @@
-# GPUJob 5.2.0rc1 使用手册
+# GPUJob 5.3.0rc1 使用手册
 
 ## 结果由项目管理
 
@@ -83,6 +83,10 @@ gpujob run --on worker:cpu --manifest photos=/path/to/list.txt -- python read_su
 
 ## 环境如何选择
 
+建议先看[新用户速通](quickstart.zh-CN.md)和[环境专项与故障排查](environments.zh-CN.md)。新增 `gpujob env list worker` 查看现有环境，`gpujob env info worker NAME` 仅验证指定项。直接 `gpujob run train.py --on worker:0 --env NAME` 即可。无歧义时可省略 `--env`。使用 `--remember entry` 明确记住当前入口，项目内共用加 `--remember project`。已有配置优先于记忆。
+
+普通模式提示版本差异，`--strict-env` 或项目 `strict_env = true` 启用严格检查。`env sync` 默认预览。仅在确认体积、预算、目标和离线来源后用 `--apply` 构建，或在明确准备模式的 run 上加 `--allow-prepare`。未登记已有环境可以直接使用。以下是可选的登记和高级操作。
+
 ```bash
 gpujob env inspect
 gpujob env map torch worker:/remote/env/bin/python --local /local/env/bin/python
@@ -99,7 +103,7 @@ gpujob env prune worker FINGERPRINT
 
 | 模式 | 行为 |
 |---|---|
-| auto | 按已登记映射、已验证缓存、可迁移纯 Python venv、已锁定镜像、目标原生重建的条件选择 |
+| auto | 按显式选择、配置、记忆、映射、已验证缓存及原生候选复用。没有可靠候选时请用户选择 |
 | mapped | 强制已登记解释器，缺失即报错 |
 | pack | 仅限同平台同 ABI 的可迁移纯 Python venv，检查链接、原生库、路径前缀和非可移植文件，再将包移至新建隔离环境 |
 | rebuild | 目标原生 Python 创建私有 venv，使用目标架构本地 wheel。跨架构禁止直接搬解释器或 .so |
@@ -266,7 +270,7 @@ gpujob service status
 gpujob recover
 ```
 
-ID 指当前队列的作业。日志可能延迟几秒。wait 和 collect 默认最多等待 120 秒，超时不取消作业。run --wait 持续跟随，关掉客户端不会取消。result --path 显示首个项目输出路径。result --to 是可选的额外复制，要求目标不存在。回执、日志和执行信息位于 runtime/receipts。失败、取消也会检查已有产物。调度前取消没有执行回执。
+`gpujob logs 7 --stderr` 和 `gpujob logs 7 --stdout` 查看新版任务分流日志，旧任务可用合并日志。`run --wait` 传回程序的非零退出码，单独 `wait` 仍对未成功返回 5。ID 指当前队列的作业。日志可能延迟几秒。wait 和 collect 默认最多等待 120 秒，超时不取消作业。run --wait 持续跟随，关掉客户端不会取消。result --path 显示首个项目输出路径。result --to 是可选的额外复制，要求目标不存在。回执、日志和执行信息位于 runtime/receipts。失败、取消也会检查已有产物。调度前取消没有执行回执。
 
 | 现象 | 操作 |
 |---|---|

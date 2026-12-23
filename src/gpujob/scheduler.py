@@ -180,6 +180,33 @@ def submit(a):
                 **read(directory(prev[0]) / "summary"),
             )
     sel = candidate(data, blocked())
+    ctx = sel["runtime"]
+    if ctx and not ctx["ready"]:
+        if not a.allow_prepare:
+            e = Problem(
+                "ENV_PREPARATION_REQUIRED",
+                "review plan, then authorize --allow-prepare or env sync --apply",
+            )
+            e.details = summary(data, sel)
+            e.next = PROGRAM + " env sync " + sel["node"] + " --env-mode " + ctx["method"]
+            raise e
+        if not a.json:
+            print(
+                "Offline preparation",
+                sel["node"],
+                ctx["method"],
+                ctx["location"],
+                "bytes upload",
+                ctx["upload_bytes"],
+                "peak",
+                ctx["peak"],
+                "download 0, existing environment unchanged",
+                flush=True,
+            )
+    if sel.get("bound"):
+        data["runtime"]["bound"] = sel["bound"]
+    if getattr(a, "picked_node", sel["node"]) != sel["node"]:
+        raise Problem("ENV_AMBIGUOUS", "specify the selected node explicitly with --on")
     if sel["busy"] and data["busy"] == "fail":
         raise Problem("BUSY", "target busy: " + data["on"])
     w = work()
@@ -191,6 +218,14 @@ def submit(a):
         + sel["spec"]["transfer_plan"]["staged_bytes"],
         data["spec"]["reserve"],
     )
+    if getattr(a, "save_alias", None):
+        environments.save(
+            a.save_alias, sel["node"] + ":" + ctx["python"], data["runtime"]["source"]["exe"], False
+        )
+    if a.remember:
+        import selection
+
+        selection.remember(nodes()[sel["node"]], data["runtime"], ctx, a.remember)
     uid = secrets.token_hex(16)
     d = w / "submissions" / uid
     d.mkdir()
@@ -327,7 +362,7 @@ def sync_log(a, n, r, d, force=False):
     dest.mkdir(exist_ok=True)
     p = dest / "logs/run.log"
     if force or not p.exists() or time.time() - p.stat().st_mtime >= 5:
-        transfer(n, r, dest, ["logs/run.log"], False)
+        transfer(n, r, dest, ["logs/run.log", "logs/stdout.log", "logs/stderr.log"], False)
 
 
 def check_receipt(dest, z):
@@ -473,6 +508,8 @@ def finish(a, d, n, p, r, params):
         if rc is None and z["final"]["state"] == "failed"
         else ""
         if rc in (0, None)
+        else "TOOL_LAUNCH"
+        if z["final"].get("tool_error")
         else "EXIT_" + str(rc)
     )
     change(i, z["final"]["state"], read(dest / "delivery.json")["output"], code=code)
@@ -487,7 +524,17 @@ def allocate(a, data, d):
     ctx = sel.get("runtime")
     if not sel["busy"] and ctx and not ctx["ready"]:
         change(i, "preparing", "environment " + ctx["method"], cards="[]")
-        info = environments.prepare(nodes()[sel["node"]], ctx)
+        need(
+            data["runtime"].get("allow_prepare"),
+            "preparation not authorized",
+            "ENV_PREPARATION_REQUIRED",
+        )
+        try:
+            info = environments.prepare(nodes()[sel["node"]], ctx)
+        except Problem as exc:
+            if exc.code in ("LINK", "MOUNT", "SPACE", "TRANSFER", "BUSY"):
+                raise
+            raise Problem("ENV_PREPARATION_FAILED", str(exc))
         stats(d, preparation=info)
         change(i, "queued", "environment verified")
         return
@@ -615,7 +662,13 @@ def cycle(i):
         retry = a["retries"] + 1
         if code in ("LINK", "TRANSFER", "BUSY") and retry <= 5:
             state = "retry"
-        if (d / "ended").exists() and code in ("EXTRA", "EMPTY"):
+        if (d / "ended").exists() and code in (
+            "EXTRA",
+            "EMPTY",
+            "MISSING_OUTPUT",
+            "CONFLICT",
+            "CHECKSUM",
+        ):
             try:
                 n = read(d / "node")
                 sync_log(a, n, P(n["volume"]["work"]) / "jobs" / a["uuid"], d, True)
@@ -772,11 +825,13 @@ def log_file(a):
     return work() / "pending" / a["uuid"] / "logs/run.log"
 
 
-def display_logs(i, lines, follow, js):
+def display_logs(i, lines, follow, js, stream=None):
     offset = None
     while True:
         a = job(i)
         path = log_file(a)
+        if stream:
+            path = path.with_name(stream + ".log")
         if path.is_file():
             with safe(path).open("rb") as f:
                 length = path.stat().st_size

@@ -13,6 +13,7 @@ import signal
 import socket
 import stat
 import subprocess as sp
+import threading
 import sys
 import time
 from pathlib import Path as P
@@ -537,16 +538,39 @@ def monitor(w, r, p, proof, port):
     if p.get("image"):
         argv = companion().docker_argv(r, p, env, argv)
     meta = r / "meta"
-    with (r / "logs/run.log").open("ab", buffering=0) as log:
+    with (r / "logs/run.log").open("ab", buffering=0) as log, (r / "logs/stdout.log").open(
+        "ab"
+    ) as out, (r / "logs/stderr.log").open("ab") as err:
         worker = sp.Popen(
             argv,
             cwd=str(safe(project_dir(r, p) / p.get("cwd", "."))),
             env=env,
             start_new_session=True,
             stdin=sp.DEVNULL,
-            stdout=log,
-            stderr=sp.STDOUT,
+            stdout=sp.PIPE,
+            stderr=sp.PIPE,
         )
+        failures = []
+
+        def pump(pipe, stream):
+            try:
+                with pipe:
+                    while True:
+                        buf = os.read(pipe.fileno(), 65536)
+                        if not buf:
+                            break
+                        stream.write(buf)
+                        stream.flush()
+                        log.write(buf)
+            except OSError as exc:
+                failures.append(str(exc))
+
+        threads = [
+            threading.Thread(target=pump, args=pair)
+            for pair in ((worker.stdout, out), (worker.stderr, err))
+        ]
+        for thread in threads:
+            thread.start()
         started = birth(worker.pid)
         reason = None
         sent = 0
@@ -600,7 +624,11 @@ def monitor(w, r, p, proof, port):
             time.sleep(1)
         if p.get("image"):
             companion().container(p["id"], "wait")
-        return reason or ("success" if rc == 0 else "failed"), rc
+        for thread in threads:
+            thread.join()
+        if failures:
+            write(meta / "error", failures[0])
+        return reason or ("success" if rc == 0 and not failures else "failed"), rc
 
 
 def owner(c, j, token):
@@ -693,7 +721,10 @@ def supervise_locked(w, r, m, j):
             raise
         write(m / "error", str(e))
         state, rc = "failed", 126
-    write(m / "final", dict(start=proof, ended=time.time(), state=state, exit_code=rc))
+    final = dict(start=proof, ended=time.time(), state=state, exit_code=rc)
+    if (m / "error").is_file():
+        final["tool_error"] = read(m / "error")
+    write(m / "final", final)
 
 
 def declared(k, paths):
@@ -993,7 +1024,14 @@ def dispatch(c, q):
                 "site scheduler detected, request site allocation",
                 "SITE",
             )
+        driver = None
+        if q.get("gpu") and shutil.which("nvidia-smi"):
+            try:
+                driver = smi("--query-gpu=driver_version")[0][0]
+            except (OSError, sp.TimeoutExpired, Problem, IndexError):
+                pass
         return dict(
+            driver_version=driver,
             cached=companion().dispatch(w, dict(op="map_cache", files=q["code"]))["hits"]
             if q.get("code")
             else [],

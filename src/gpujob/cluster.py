@@ -96,6 +96,10 @@ def add(a):
 
     alias = c.name(a.name)
     need(alias != "auto", "reserved name auto")
+    if (c.CFG / "settings.toml").exists() and any(
+        k.casefold() == alias.casefold() for k in c.nodes()
+    ):
+        alias = c.node_key(alias)
     prior = c.nodes().get(alias, {}) if (c.CFG / "settings.toml").exists() else {}
     host = a.ssh or prior.get("ssh") or alias
     conf = (

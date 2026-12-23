@@ -1,6 +1,21 @@
-# GPUJob 5.2.0rc1
+# GPUJob 5.3.0rc1
 
 从一台 Linux 主机把脚本发到另一台 GPU 服务器。每个作业只占一台机器。使用普通账号、SSH 和用户级队列，支持指定卡、等待任意空闲卡、回收结果与故障保留。
+
+## 直接使用目标机器上的 Python
+
+已安装并能从主机通过 SSH 访问 worker 时，先添加一次节点。在项目中执行下列命令。请将 vlm-train 换为目标端的真实名称。
+
+```bash
+gpujob add worker
+gpujob env list worker
+gpujob plan train.py --on worker:0-3 --env vlm-train
+gpujob run train.py --on worker:0-3 --env vlm-train --remember entry
+```
+
+也可以直接 `gpujob run train.py --on worker:0-3`。多个候选难以区分时，终端可选一次、记住入口或记住项目。非交互调用请查看 `--json` 返回的候选。现有解释器无需打包或额外映射。默认不安装依赖，版本差异会提示。需要约束时使用 `--strict-env`。指定四卡只控制可见设备，DDP 程序请按项目要求使用启动器。
+
+[第一次跑通](docs/quickstart.zh-CN.md) · [环境选择和错误处理](docs/environments.zh-CN.md)
 
 ## 自己操作
 
@@ -13,7 +28,7 @@ export PATH="$HOME/.local/bin:$PATH"
 gpujob discover
 gpujob add worker -y
 demo=$(mktemp -d "$HOME/gpujob-demo.XXXXXX")
-cp examples/hello/{hello.py,gpujob.toml} "$demo/"
+cp examples/hello/hello.py "$demo/"
 (cd "$demo" && gpujob run hello.py --on worker:cpu --wait && cat outputs/metrics.json)
 ```
 
@@ -42,15 +57,15 @@ gpujob history
 将本地发行包和 [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) 提供给 Agent，复制下面的请求。普通用户不需要安装 Skill。Agent 使用同一套 CLI 和登记。
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.2.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc1。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.2.0rc1 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.3.0rc1 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
 公共文件映射：[每行写 名称 | A 绝对路径 | B别名:目标绝对路径，可留空]
 环境映射：[每行写 本机解释器或环境名 | B别名:目标解释器，可留空]
-环境策略：[默认 auto，也可指定 mapped 或 docker]
+环境策略：[优先已有环境，可填写目标环境名或解释器绝对路径]
 构建与传输预算：[默认保守上限，可留空]
 项目和原始运行命令：[可留空]
 验收许可：[默认仅合成 CPU 示例。若授权 GPU，写明节点、卡池和时长]
@@ -84,7 +99,7 @@ gpujob run infer.py --on worker:1 -- --image /data/photos/a.jpg
 Use a verified **local** release. No public package is assumed. From the directory containing dist, with an available user site and pip, use
 
 ```bash
-python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.2.0rc1-py3-none-any.whl
+python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.3.0rc1-py3-none-any.whl
 ```
 
 Use [the installation guide](INSTALL_FOR_AGENT.md) for a private venv, missing pip, a managed Python installation or an existing command. [Shared inputs and environments](docs/guide.zh-CN.md) · [TOML examples](docs/projects.md) · [Troubleshooting](docs/recovery.md) · [Architecture](docs/design.md) · [Release notes](CHANGELOG.md) · [Release checklist](docs/release.md).

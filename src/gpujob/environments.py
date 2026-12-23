@@ -3,6 +3,9 @@ import os, re, shutil, sys, shlex
 from pathlib import Path as P
 import config as c
 import agentops
+import envscan
+import requirements
+import selection
 from worker import need, Problem, lock, stamp, digest, safe, walk, signature
 from mappings import enforce, budget
 
@@ -15,6 +18,12 @@ def activation():
             return str(path), var
     path = shutil.which("python3")
     if path and P(path).parent == c.BIN.parent and (P(path).parent.parent / "pyvenv.cfg").exists():
+        return "/usr/bin/python3", "default"
+    if (
+        path
+        and P(path).resolve() == P(sys.executable).resolve()
+        and not path.startswith("/usr/bin/")
+    ):
         return "/usr/bin/python3", "default"
     if path and not path.startswith(("/usr/bin/", "/bin/")):
         return path, "PATH"
@@ -45,69 +54,90 @@ def pins(root):
     return req, stamp(path)[1]
 
 
-def freeze(root, a, requested, opts):
+def freeze(root, a, requested, opts, launch=None, cmd=None):
     mode = a.env_mode or opts.get("env_mode", "auto")
+    if getattr(a, "env", None) and not a.env_mode:
+        mode = "auto"
     need(mode in ("auto", "pack", "rebuild", "docker", "mapped"), "unknown environment mode")
-    py, where = activation()
-    mapped = c.registry("env")
-    hits = [k for k, v in mapped.items() if v.get(c.settings()["local"]) == py]
-    if requested is None and where != "default" and mode in ("auto", "mapped"):
-        need(
-            len(hits) <= 1,
-            "multiple matches: " + ", ".join(hits) + "; pass --env NAME",
-            "AMBIGUOUS",
-        )
-        if hits:
-            requested = hits[0]
-    if requested and requested != "system":
-        need(requested in mapped, "unknown environment " + requested, "ENV")
-        py = mapped[requested].get(c.settings()["local"], py)
-        where = "mapping"
-    if requested == "system":
-        py = "/usr/bin/python3"
-        where = "system"
-    src = agentops.inspect_python(py)
+    forced = mode in ("pack", "rebuild", "docker")
+    need(
+        not (requested and forced),
+        "choose either an existing environment or an explicit preparation mode",
+        "ENV",
+    )
     try:
-        req, lock_id = pins(root)
+        py, where = activation()
     except Problem:
-        if not requested or mode not in ("auto", "mapped"):
+        if not requested or forced:
             raise
-        req = {}
-        lock_id = "external-mapping"
-    if not requested and mode == "auto" and not lock_id:
-        for other in (
-            "poetry.lock",
-            "uv.lock",
-            "environment.yml",
-            "Pipfile.lock",
-            "conda-lock.yml",
-        ):
-            need(
-                not (root / other).exists(),
-                other + " needs a validated --env or requirements.lock",
-                "LOCK",
+        py, where = "/usr/bin/python3", "source activation unavailable"
+    entry = (
+        opts.get("_script")
+        or getattr(a, "entry", None)
+        or ("argv-" + digest(cmd)[:16] if cmd else "*")
+    )
+    script = opts.get("_script")
+    if cmd and not script:
+        script = next((arg.replace("{code}/", "") for arg in cmd[:3] if arg.endswith(".py")), None)
+    launcher = cmd[0] if launch == "argv" and cmd else launch
+    module = None
+    if (
+        launcher in ("python", "python3", "{python}")
+        and launch == "argv"
+        and cmd
+        and "-m" in cmd[:4]
+    ):
+        index = cmd.index("-m")
+        if index + 1 < len(cmd) and index < 4 and all(s.startswith("-") for s in cmd[1:index]):
+            module = cmd[index + 1]
+    contract = requirements.analyze(root, script, opts, launcher, module)
+    strict = getattr(a, "strict_env", False) or opts.get("strict_env", False)
+    need(type(strict) is bool, "strict_env must be a boolean")
+    if forced:
+        src = agentops.inspect_python(py)
+        pins0, lock_id = pins(root)
+        need(
+            not contract["notes"] and (lock_id or not contract["files"] or mode == "pack"),
+            "preparation requires a supported exact requirements.lock or an existing environment",
+            "LOCK",
+        )
+    else:
+        try:
+            src = envscan.probe(py, contract["keys"])
+        except Problem as exc:
+            if not requested or strict:
+                raise
+            src = dict(
+                exe=py,
+                python="unknown",
+                arch="unknown",
+                packages={},
+                modules=[],
+                fingerprint="unavailable",
+                torch_cuda=None,
+                error=str(exc),
             )
-    wheelhouse = P(getattr(a, "wheelhouse", None) or root / "gpujob-wheels").absolute()
+        pins0, lock_id = {}, None
+    current = "command" if getattr(a, "env", None) else "project" if requested else where
     return dict(
         mode=mode,
         source=src,
-        origin=where,
+        origin=current,
         requested=requested,
-        locations=mapped.get(requested, {}),
-        pins=req,
+        aliases=c.registry("env"),
+        root=str(root),
+        entry=entry,
+        contract=contract,
+        entry_hash=digest(contract),
+        project_hash=digest(contract["files"]),
+        strict=strict,
+        allow_prepare=getattr(a, "allow_prepare", False),
+        pins=pins0,
         lock=lock_id,
-        wheels=str(wheelhouse),
-        image=getattr(a, "image", None) or opts.get("image"),
+        wheels=str(P(a.wheelhouse or root / "gpujob-wheels").absolute()),
+        image=a.image or opts.get("image"),
         builders=c.registry("builders"),
     )
-
-
-def libraries(x, req):
-    return {
-        k: dict(expected=v, actual=x["packages"].get(k))
-        for k, v in req.items()
-        if x["packages"].get(k) != v
-    }
 
 
 def package_source(src, limits):
@@ -182,17 +212,6 @@ def recipe_for(node, f, base, requires, limits):
     same = all(src[k] == base[k] for k in ("implementation", "arch", "abi", "os", "libc", "python"))
     if mode == "pack":
         need(same, "pack would cross platform or ABI; use rebuild or mapped", "PORTABILITY")
-    can_pack = (
-        same and src["venv"] and not src["extensions"] and not src["editable"] and not f["lock"]
-    )
-    if mode == "auto":
-        mode = (
-            "pack"
-            if can_pack
-            else "docker"
-            if image and c.rpc(node, "env_docker").get("rootless")
-            else "rebuild"
-        )
     need(
         not src["editable"] or f["lock"],
         "editable dependencies require explicit source or pinned wheels",
@@ -215,12 +234,7 @@ def recipe_for(node, f, base, requires, limits):
             "LOCK",
         )
     if mode == "pack":
-        try:
-            folder, items = package_source(src, limits)
-        except Problem as e:
-            if e.code != "PORTABILITY" or f["mode"] != "auto":
-                raise
-            mode = "rebuild"
+        folder, items = package_source(src, limits)
     if mode == "docker":
         docker = c.rpc(node, "env_docker")
         need(
@@ -279,82 +293,44 @@ def recipe_for(node, f, base, requires, limits):
 
 
 def select(n, f, requires, limits):
+    if f["mode"] in ("mapped", "auto"):
+        return selection.native(n, f)
     key = n["name"]
-    src = f["source"]
-    mode = f["mode"]
-    requested = f["requested"]
-    local = key == c.settings()["local"]
-    forced = mode in ("pack", "docker", "rebuild")
-    path = f["locations"].get(key)
-    mapped = bool(requested and requested != "system" and not forced)
-    if mapped or mode == "mapped":
-        need(path, "no mapping for " + key + "; use env map", "ENV")
-    default = (
-        (f["origin"] == "system" or (f["origin"] == "default" and not f["lock"]))
-        and not forced
-        and not mapped
-    )
-    native = not forced and (mapped or default or local and not f["lock"])
     builder = f["builders"].get(key, {}).get("python", "/usr/bin/python3")
-    py = (path if mapped else src["exe"] if local else "/usr/bin/python3") if native else builder
-    base = c.rpc(n, "env_inspect", python=py)
-    diff = libraries(base, f["pins"])
-    framework_keys = (
-        "torch",
-        "torchvision",
-        "numpy",
-        "transformers",
-        "accelerate",
-        "deepspeed",
-        "triton",
-    )
-    changes = {
-        k: [src["packages"].get(k), base["packages"].get(k)]
-        for k in framework_keys
-        if src["packages"].get(k) != base["packages"].get(k)
-    }
+    base = c.rpc(n, "env_inspect", python=builder)
+    local = key == c.settings()["local"]
     notes = dict(
-        source=brief(src),
+        source=brief(f["source"]),
         target=brief(base),
         origin=f["origin"],
-        mode=mode,
-        dependency_diff=diff,
-        framework_diff=changes,
-        lock=f["lock"],
-        platform_changed=src["arch"] != base["arch"],
+        mode=f["mode"],
+        download_bytes=0,
+        network=False,
+        changes_existing=False,
+        requires_choice=False,
+        level="UNKNOWN",
+        platform_changed=f["source"]["arch"] != base["arch"],
     )
-    if native:
-        need(not diff, "mapped dependency mismatch " + str(diff)[:300], "DEPENDENCY")
-        return dict(
-            notes,
-            method="mapped" if mapped else "native" if local else "node-system",
-            python=base["exe"],
-            fingerprint=base["fingerprint"],
-            ready=True,
-            cache_hit=False,
-            upload_bytes=0,
-            peak=0,
-        )
     recipe, folder = recipe_for(n, f, base, requires, limits)
     ident = digest(recipe)
     z = c.rpc(n, "env_lookup", key=ident, recipe=recipe)
+    directory = P(n["volume"]["work"]) / "managed-envs" / ident
     return dict(
         notes,
         method=recipe["method"],
         python=z.get(
-            "python",
-            "python"
-            if recipe["method"] == "docker"
-            else str(P(n["volume"]["work"]) / "managed-envs" / ident / "bin/python"),
+            "python", "python" if recipe["method"] == "docker" else str(directory / "bin/python")
         ),
         fingerprint=ident,
         ready=z["ready"],
         cache_hit=z["ready"],
+        location=str(directory),
         upload_bytes=0 if z["ready"] or local else sum(v[0] for v in recipe["payload"].values()),
         peak=0 if z["ready"] else recipe["peak"],
         recipe=recipe,
         folder=folder,
         image=z.get("image"),
+        requires_authorization=not z["ready"] and not f["allow_prepare"],
     )
 
 
@@ -376,12 +352,19 @@ def prepare(n, ctx):
     with lock(c.CFG / ("prepare-" + key + ".lock"), True):
         step = c.rpc(n, "env_begin", **kw)
         if "upload" not in step:
-            return dict(summary(ctx), ready=True, cache_hit=True, upload_bytes=0)
+            return dict(
+                summary(ctx),
+                ready=True,
+                requires_authorization=False,
+                cache_hit=True,
+                upload_bytes=0,
+            )
         tx = c.transfer(n, P(ctx["folder"]), P(step["upload"]), recipe["payload"], True)
         z = c.rpc(n, "env_build", **kw)
         return dict(
             summary(ctx),
             ready=True,
+            requires_authorization=False,
             python=z["python"],
             disk_bytes=z["bytes"],
             image=z.get("image"),
@@ -400,6 +383,7 @@ def wizard(key=None):
 
 def save(alias, target, src, replace):
     key, _, py = target.partition(":")
+    key = c.node_key(key)
     need(key in c.nodes() and py.startswith("/"), "expected NODE:/absolute/python", "ENV")
     local = c.settings()["local"]
     if alias.startswith("/"):
@@ -417,8 +401,62 @@ def save(alias, target, src, replace):
     return dict(name=alias, validated=verified)
 
 
+def operate(a):
+    from project import resolve
+
+    op = a.op
+    key = c.node_key(a.name)
+    n = c.nodes()[key]
+    if op in ("list", "discover", "refresh"):
+        return selection.inventory(n, refresh=op != "list", persist=True)
+    if op == "root":
+        need(a.target, "env root NODE /absolute/envs")
+        p = c.rpc(n, "env_root", path=a.target)["path"]
+        roots = c.registry("env-roots").get(key, {}).get("paths", [])
+        if p not in roots:
+            roots.append(p)
+        need(len(roots) <= 16, "at most 16 environment roots")
+        c.save_toml(c.CFG / "env-roots" / (key + ".toml"), dict(paths=roots), True)
+        return dict(node=key, roots=roots)
+    if op == "forget":
+        base, opts, _, _ = resolve(a.entry, [] if a.entry else ["python"])
+        path = selection.memory_file(dict(root=str(base)), n, opts.get("_script") or a.entry or "*")
+        if not path.exists():
+            return dict(forgotten=False)
+        safe(path).unlink()
+        return dict(forgotten=True)
+    if op in ("info", "remember"):
+        need(a.target, "provide NODE and ENV")
+    root, opts, cmd, launch = (
+        resolve(a.entry, [] if a.entry else ["python"])
+        if op != "info"
+        else (P.cwd(), {}, None, None)
+    )
+    if op == "info":
+        root = c.CFG
+    a.env = a.target or a.env
+    f = freeze(
+        root,
+        a,
+        a.env or opts.get("env"),
+        opts,
+        launch if a.entry else None,
+        cmd if a.entry else None,
+    )
+    f["compare"] = op in ("match", "diff", "info")
+    ctx = select(n, f, opts.get("requires", []), budget(a.budget))
+    result = dict(node=key, **summary(ctx))
+    if op == "info" and ctx.get("ready") and ctx.get("probe_keys"):
+        selection.record_probe(n, ctx)
+    if op == "remember":
+        result["saved"] = selection.remember(n, f, ctx, "entry" if a.entry else "project")
+    return result
+
+
 def cli(a):
     op = a.op
+    if op in ("list", "discover", "refresh", "root", "info", "match", "diff", "remember", "forget"):
+        return operate(a)
     if op == "inspect":
         py, source = activation()
         return dict(
@@ -455,6 +493,7 @@ def cli(a):
         }
     if op == "cache" and not a.name:
         return {k: c.rpc(n, "env_cache") for k, n in c.nodes().items()}
+    a.name = c.node_key(a.name)
     n = c.nodes()[c.name(a.name)]
     if op == "builder":
         need(a.target and a.target.startswith("/"), "env builder NODE /absolute/python", "MISSING")
@@ -477,4 +516,9 @@ def cli(a):
                 return c.rpc(n, "env_drop", key=a.target)
             return dict(preview=c.rpc(n, "env_cache")[a.target])
     need(op == "sync", "unknown environment operation")
-    return prepare(n, select(n, freeze(P.cwd(), a, a.env, {}), a.require, budget(a.budget)))
+    ctx = select(n, freeze(P.cwd(), a, a.env, {}), a.require, budget(a.budget))
+    if not a.apply:
+        return dict(node=n["name"], preview=True, **summary(ctx))
+    if not a.json:
+        print("Preparing", n["name"], summary(ctx), flush=True)
+    return prepare(n, ctx)

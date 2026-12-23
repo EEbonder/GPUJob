@@ -6,7 +6,14 @@ import worker as w
 
 def capture(cmd, timeout=8):
     try:
-        r = sp.run(cmd, stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=timeout, stdin=sp.DEVNULL)
+        r = sp.run(
+            cmd,
+            stdout=sp.PIPE,
+            stderr=sp.DEVNULL,
+            timeout=timeout,
+            stdin=sp.DEVNULL,
+            env=dict(os.environ, CUDA_VISIBLE_DEVICES=""),
+        )
         if not r.returncode:
             return r.stdout.decode(errors="replace").strip()
     except (OSError, sp.TimeoutExpired):
@@ -280,6 +287,21 @@ def prelaunch(root, plan):
     runtime = plan.get("environment")
     if not runtime:
         return
+    if "probe_keys" in runtime:
+        import envscan
+
+        try:
+            if runtime.get("cache_key"):
+                env_request(root, dict(op="env_native_cache", key=runtime["cache_key"]))
+            actual = envscan.probe(plan["python"], runtime["probe_keys"], runtime["authorized"])
+        except w.Problem as exc:
+            raise w.Problem("ENV_CHANGED", str(exc))
+        w.need(
+            actual["fingerprint"] == runtime["fingerprint"],
+            "selected interpreter or dependencies changed; inspect before resubmitting",
+            "ENV_CHANGED",
+        )
+        return
     if runtime["method"] in ("docker", "pack", "rebuild"):
         ready = w.read(w.safe(root / "managed-envs" / runtime["fingerprint"] / "ready"))
         w.need(
@@ -333,6 +355,33 @@ def validate(py, recipe):
 
 def env_request(root, q):
     op = q["op"]
+    if op in ("env_catalog", "env_root", "env_probe"):
+        import envscan
+
+        if op == "env_catalog":
+            return envscan.catalog(root, q)
+        if op == "env_root":
+            return dict(path=envscan.readable_root(P(q["path"])))
+        return envscan.probe(q["python"], q["keys"], q["authorized"])
+    if op == "env_native_cache":
+        key = q["key"]
+        w.need(re.fullmatch("[a-f0-9]{64}", key), "invalid cache id")
+        folder = w.safe(root / "managed-envs" / key)
+        m = w.read(w.safe(folder / "ready"))
+        w.need(
+            m["key"] == key
+            and m["owner"] == w.read(root / ".volume")["marker"]
+            and m["python"] == str(folder / "bin/python"),
+            "wrong cache identity",
+            "IDENTITY",
+        )
+        w.need(
+            inspect_python(m["python"])["fingerprint"] == m["identity"],
+            "cache changed",
+            "ENV_CHANGED",
+        )
+        w.verify(folder, m["content"])
+        return dict(key=key)
     if op == "env_inspect":
         return inspect_python(q["python"])
     if op == "env_docker":

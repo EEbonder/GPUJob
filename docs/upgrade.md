@@ -8,6 +8,12 @@ cd "$ROOT/repo"
 python3.11 install.py --user --root "$ROOT"
 ```
 
+## 5.2 到 5.3
+
+现有节点、别名、资源、TOML、队列和历史编号继续使用。先确认 `gpujob env list` 与 `gpujob project list`。`config/env-roots` 保存受信任环境目录，`choices` 保存用户选择，`discovery` 是候选清单及上次验证记录。旧版不使用这些文件。无需迁移数据库。
+
+已有自动准备脚本需要审阅。`auto` 仅复用。`env sync` 默认预览，选定准备方式且获准后加 `--apply`。作业内准备需明确模式和 `--allow-prepare`。`run --wait` 传递程序失败码。请先排空新版本作业再回退，旧版不具备新环境选择能力。回退后同步执行器与 Skill，先用原有逻辑别名预检。若当前仓库为候选版分支，使用已审核的候选提交和标签，勿直接合并其它分支。
+
 ## 同布局升级
 
 先查看 jobs、service status 和保留工作区。排空队列及未完成回传，确认原项目已接收文件。备份 config、runtime、logs、Skill 和用户引导。升级时保留原机密权限。停服后再备份 SQLite，核对 PRAGMA integrity_check。记录 git rev-parse HEAD 和安装解释器。先阅读目标版本的兼容要求。网络受限可从可信工作机传 Git bundle，本机 fetch 后仍执行快进更新。
