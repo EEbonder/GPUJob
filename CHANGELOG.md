@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.3.0rc3
+
+- Skip an inaccessible optional source-system probe in ordinary mode. Report the unavailable comparison. Keep strict mode and target ownership checks in force.
+
 ## 5.3.0rc2
 
 - Recognize a submission made inside a same-path sandbox bind during collection by the host. Require the same volume and filesystem subpath. Surface retained delivery errors separately from program exits.

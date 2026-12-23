@@ -15,10 +15,10 @@ out = parser.parse_args().output.absolute()
 wheel_dir = out / "dist"
 wheel_dir.mkdir(parents=True, exist_ok=True)
 root = Path(__file__).resolve().parents[1]
-base = "GPUJob-5.3.0rc2"
+base = "GPUJob-5.3.0rc3"
 prefix = "skills/gpujob-training/"
 source = out / (base + ".zip")
-skill = out / "gpujob-training-5.3.0rc2.zip"
+skill = out / "gpujob-training-5.3.0rc3.zip"
 if any(f.exists() for f in (source, skill, out / "SHA256SUMS")) or list(wheel_dir.glob("*.whl")):
     sys.exit("choose a new output directory")
 commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as directory:
     )
     for path in ("README.md", "INSTALL_FOR_AGENT.md"):
         shutil.copyfile(tmp / base / path, out / path)
-wheel = next(wheel_dir.glob("gpujob-5.3.0rc2-*.whl"))
+wheel = next(wheel_dir.glob("gpujob-5.3.0rc3-*.whl"))
 for pkg in (source, skill, wheel):
     with zipfile.ZipFile(pkg) as z:
         if z.testzip():

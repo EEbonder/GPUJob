@@ -194,6 +194,30 @@ class Native(unittest.TestCase):
             with self.assertRaises(w.Problem):
                 cli.run_cli(args)
 
+    def test_hidden_system_source_never_weakens_target_or_strict_mode(self):
+        import environments
+
+        args = cli.parser().parse_args(["plan", "script.py", "--on", "lab:cpu"])
+        denied = w.Problem("ENV_PERMISSION_DENIED", "owner hidden")
+        with patch.object(
+            environments, "activation", return_value=(envscan.SYSTEM, "default")
+        ), patch.object(envscan, "probe", side_effect=denied):
+            f = environments.freeze(self.d, args, None, {})
+            self.assertEqual(f["source"]["error"], "owner hidden")
+            with patch.object(config, "rpc", side_effect=denied):
+                with self.assertRaises(w.Problem) as e:
+                    selection.native(self.n, f)
+                self.assertEqual(e.exception.code, "ENV_PERMISSION_DENIED")
+            args.strict_env = True
+            with self.assertRaises(w.Problem):
+                environments.freeze(self.d, args, None, {})
+        args.strict_env = False
+        with patch.object(
+            environments, "activation", return_value=("/missing/python", "VIRTUAL_ENV")
+        ), patch.object(envscan, "probe", side_effect=denied):
+            with self.assertRaises(w.Problem):
+                environments.freeze(self.d, args, None, {})
+
     def test_legacy_list(self):
         args = argparse.Namespace(cmd="env", op="list", name=None)
         with patch.object(cli, "work"), patch.object(

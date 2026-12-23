@@ -105,7 +105,15 @@ def freeze(root, a, requested, opts, launch=None, cmd=None):
         try:
             src = envscan.probe(py, contract["keys"])
         except Problem as exc:
-            if not requested or strict:
+            # In a user namespace root-owned system files can appear as
+            # overflow UIDs. Skip that optional source probe, never trust the
+            # alternate owner. The selected target must still pass its probe.
+            optional_system = (
+                where == "default"
+                and py in (envscan.SYSTEM, "/bin/python3")
+                and exc.code == "ENV_PERMISSION_DENIED"
+            )
+            if strict or not (requested or optional_system):
                 raise
             src = dict(
                 exe=py,

@@ -1,4 +1,4 @@
-# GPUJob 5.3.0rc2
+# GPUJob 5.3.0rc3
 
 从一台 Linux 主机把脚本发到另一台 GPU 服务器。每个作业只占一台机器。使用普通账号、SSH 和用户级队列，支持指定卡、等待任意空闲卡、回收结果与故障保留。
 
@@ -57,9 +57,9 @@ gpujob history
 将本地发行包和 [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) 提供给 Agent，复制下面的请求。普通用户不需要安装 Skill。Agent 使用同一套 CLI 和登记。
 
 ```text
-请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc2。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
+请阅读此版本的 README 和 INSTALL_FOR_AGENT.md，用当前普通用户权限实际安装、接入和验证 GPUJob 5.3.0rc3。先核对已有入口、版本、配置和活动任务，已有可用配置请复用。
 
-安装来源与版本：[可信 GPUJob-5.3.0rc2 解压目录，或经校验的 wheel 及配套文档]
+安装来源与版本：[可信 GPUJob-5.3.0rc3 解压目录，或经校验的 wheel 及配套文档]
 主服务器 A：[当前主机，或有权限登录的 SSH 别名]
 目标服务器 B：[A 上的 SSH 别名，可以填写多个]
 专用 SSH 配置：[可留空]
@@ -99,7 +99,7 @@ gpujob run infer.py --on worker:1 -- --image /data/photos/a.jpg
 Use a verified **local** release. No public package is assumed. From the directory containing dist, with an available user site and pip, use
 
 ```bash
-python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.3.0rc2-py3-none-any.whl
+python3.11 -m pip install --user --no-index --no-deps ./dist/gpujob-5.3.0rc3-py3-none-any.whl
 ```
 
 Use [the installation guide](INSTALL_FOR_AGENT.md) for a private venv, missing pip, a managed Python installation or an existing command. [Shared inputs and environments](docs/guide.zh-CN.md) · [TOML examples](docs/projects.md) · [Troubleshooting](docs/recovery.md) · [Architecture](docs/design.md) · [Release notes](CHANGELOG.md) · [Release checklist](docs/release.md).

@@ -666,6 +666,10 @@ def display(a, out):
                 e.get("target", {}).get("python"),
                 e.get("level"),
             )
+            if e["source"].get("error"):
+                print(
+                    "Warning: source comparison unavailable:", e["source"]["error"], file=sys.stderr
+                )
             for field in (
                 "missing",
                 "dependency_diff",

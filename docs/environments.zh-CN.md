@@ -40,6 +40,8 @@ gpujob env forget worker
 
 清单枚举不运行解释器。验证原生 Python 时核对文件、权限、属主、平台和解释器身份，在空 GPU 可见列表下以 `-IBS` 探测版本。包版本等来自元数据和普通 .pth 路径，不执行其中的代码。只使用可信机器与环境，脚本实际运行时仍享有当前账号权限。探测不会完整复制 shell 激活钩子、动态链接器搜索或用户 site。普通程序的 PATH 优先使用所选解释器目录。外部启动器、绝对路径命令和脚本自行激活环境的行为需自行核对。
 
+沙箱里系统文件的属主可能显示为未映射的用户。普通模式会跳过不可核实的默认源系统 Python，并提示源端信息不足。目标端仍必须通过检查。严格模式无法核验源端时停止。需要完整比对时，可在可信的主机终端激活项目环境后预检。不要降低权限检查。
+
 ## 读懂 plan
 
 关注 data.environment 的 source、target、origin、python、fingerprint、level、missing、dependency_diff、framework_diff、ready、cache_hit、upload_bytes 和 peak。GPU 预检报告可查询的驱动与 PyTorch CUDA 构建信息，cuda_runtime_verified 为 false。架构不同的原生环境可各自执行脚本，二进制环境不能原样跨架构搬运。动态库位置仅作线索，不能证明扩展、驱动或通信后端一定能加载。业务依赖无需为预检实际导入。
