@@ -119,6 +119,9 @@ def configure(action="install"):
         )
     else:
         check(app)
+    first = (
+        action == "install" and not app.exists() and not (base / "config/settings.toml").exists()
+    )
     print(action, base, "(configuration, runtime and results kept)")
     if manage and not a.apply:
         return
@@ -192,6 +195,9 @@ def configure(action="install"):
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(exe)
             print(exe)
+            if first:
+                cmd = str(exe) if a.no_link else a.name
+                print(f"Installed / 安装成功 · {exe} · {cmd} init → {cmd} config · {cmd} --help")
 
 
 if __name__ == "__main__":

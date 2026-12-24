@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gpujob"
-version = "5.3.0rc4"
+version = "5.4.0rc1"
 requires-python = ">=3.11"
 description = "Single-node GPU execution across independent SSH servers"
 

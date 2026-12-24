@@ -1,6 +1,24 @@
 # Projects and common inputs
 
-## Quick path for 5.1
+## Set up without writing TOML
+
+Install the verified source with `python3.11 install.py --user`. Put `~/.local/bin` on PATH. Run `gpujob init`, confirm a dedicated work directory, select a trusted SSH alias and confirm the remote directory. Review the summary. Choose an existing writable parent on a mounted volume. System disks require explicit opt-in. Run init again to continue with missing steps. Do not reinitialize an existing node.
+
+From your project run `gpujob config`. Choose Current project, a node, and CPU or GPUs. Set the timeout, output paths and optional model binding. A previous Python choice can be reused. Press `?` for context. Preview the draft, check a plan, then save. Only an explicit run may submit. Quick setup during run defaults to save only. If disconnected after continuing, query `gpujob jobs --key KEY` before retrying.
+
+```bash
+gpujob config apply --on worker:auto:1 --busy queue --timeout 20m --plan train.py --json
+gpujob config apply --on worker:auto:1 --busy queue --timeout 20m
+gpujob config apply --entry infer.py --on worker:cpu
+gpujob config get --entry train.py --json
+gpujob plan train.py --on worker:0,2 --json
+```
+
+`--plan SCRIPT` and `--preview` leave the profile unchanged. To bind a registered model, add `--bind MODEL=weights`. For programs that accept a flag, add `--arg=--model-dir --arg='{resource.MODEL}'`. An existing directory mapping can be bound with `--bind DATA=map:samples`. Directory reachability alone says nothing about identical contents. Check the plan and use strict manifest validation where needed.
+
+Overrides are private to the canonical project path. Existing external project registration selects the base ahead of a project file. Each field uses CLI, then entry, then project, then applicable memory or user defaults. Within a scope private overrides win. Lists and binding tables replace previous values. Inspect `sources`, `field_files`, `revision` and `shadowed`. Use `--expect REV` when saving after review. `config apply --clear timeout` restores inheritance. `config reset --entry infer.py` removes that script's overrides. Without an entry, reset removes all private profile overrides for this project. Use `--write-project` only for initial export to a new project file. Handwritten files stay intact.
+
+## Mapped files
 
 Use `gpujob map add samples /local/data worker:/peer/data` once. File arguments such as `--image /local/data/a.jpg` can then be translated by hash. See [the subset example](../examples/subset/README.md) for mixed direct and private inputs. The versioned resource mechanism below remains available for named, immutable manifests. Environment variables or project profiles can select a registered interpreter. A project without a mapping can use an active portable virtual environment or an offline target rebuild.
 

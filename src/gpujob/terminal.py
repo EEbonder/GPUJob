@@ -137,7 +137,16 @@ class Menu:
                 pos = max(pos - 1, 0)
 
     def choose(
-        self, title, choices, *, note="", search=False, default=None, hints=None, details=()
+        self,
+        title,
+        choices,
+        *,
+        note="",
+        search=False,
+        default=None,
+        hints=None,
+        details=(),
+        help_text="",
     ):
         """Rows are (stable value, displayed label). Never return a filtered-out row."""
         query = ""
@@ -149,18 +158,37 @@ class Menu:
                 if query.casefold() in clean(label).casefold()
             ]
             idx = next((j for j, r in enumerate(rows) if r[0] == selected), 0)
-            hint = hints[rows[idx][0]] if rows and hints else note
+            hint = hints.get(rows[idx][0], note) if rows and hints else note
             if search:
                 hint = self.t("filter") + "  " + query if query else self.t("search")
+            help_value = (
+                help_text.get(rows[idx][0], hint)
+                if isinstance(help_text, dict) and rows
+                else help_text or hint
+            )
             if not self.win:
                 print("\n" + clean(title), *map(clean, details), sep="\n")
                 for j, (_, label) in enumerate(rows, 1):
-                    print(f"  {j}. {label}")
+                    print(
+                        ("> " if j - 1 == idx and default is not None else "  ") + f"{j}. {label}"
+                    )
                 if not rows:
                     print(self.t("no_match"))
                 if hint:
                     print(clean(hint))
                 answer = input(self.t("numbers") + " > ").strip()
+                if answer.startswith("?"):
+                    if isinstance(help_text, dict):
+                        if (
+                            len(answer) < 7
+                            and answer[1:].isdecimal()
+                            and 0 < int(answer[1:]) <= len(rows)
+                        ):
+                            help_value = help_text.get(rows[int(answer[1:]) - 1][0], hint)
+                        else:
+                            help_value = " / ".join(help_text.values())
+                    self.show(self.t("details"), *details, help_value)
+                    continue
                 if answer in ("0", "\x1b"):
                     if query:
                         query = ""
@@ -203,7 +231,7 @@ class Menu:
                     selected = rows[(idx + (1 if k == "down" else -1)) % len(rows)][0]
                     continue
                 if k == "?" and rows:
-                    self.show(self.t("details"), *details, rows[idx][1], hint)
+                    self.show(self.t("details"), *details, rows[idx][1], help_value)
                     continue
                 if search and k == "bs":
                     query = query[:-1]
@@ -277,6 +305,6 @@ def interact(callback):
                 except curses.error:
                     if not os.isatty(0):
                         return
-        callback(Menu())
+        return callback(Menu())
     except (Back, KeyboardInterrupt, EOFError):
         pass

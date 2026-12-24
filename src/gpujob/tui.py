@@ -167,9 +167,11 @@ def fault(ui, exc):
     ui.show(ui.t("error"), ui.t(note), code, detail)
 
 
-def add_server(ui):
+def add_server(ui, conf="", allow=False):
+    from onboarding import pick_root, local
+
     t = ui.t
-    conf = ""
+    local(ui, allow=allow)
     while True:
         hosts = cluster.aliases(conf)
         key = ui.choose(
@@ -187,7 +189,8 @@ def add_server(ui):
             host = ui.edit(t("ssh"), host)
             continue
         try:
-            identity = cluster.probe(host, conf)
+            report = cluster.workspace(host, conf, allow=allow)
+            identity = report["checked"]
             break
         except Problem as exc:
             fault(ui, exc)
@@ -197,22 +200,24 @@ def add_server(ui):
             if action == "edit":
                 host = ui.edit(t("ssh"), host)
             continue
-    here = (
-        c.local()["volume"]["work"] if (c.CFG / "settings.toml").exists() else str(c.DEFAULT_WORK)
-    )
+    here = str(c.work())
     alias = host.split("@")[-1]
-    existing = c.registry("nodes").get(alias, {})
-    there = existing.get("volume", {}).get("work", str(P(identity["home"]) / (c.PROGRAM + "-work")))
     while True:
         alias = ui.edit(t("alias"), alias)
-        there = ui.edit(t("work"), there)
+        existing = c.registry("nodes").get(alias)
+        if existing:
+            there = existing["volume"]["work"]
+            token = None
+        else:
+            choice = pick_root(ui, report, host, conf, allow)
+            there, token = choice["path"], choice["identity"]
         if not confirm(
             ui,
             t("register"),
             identity["account"] + "@" + host + "  →  " + alias,
             t("local") + "  " + here,
             t("remote") + "  " + there,
-            t("init"),
+            t("existing_root" if existing else "init"),
         ):
             continue
         args = Args(
@@ -222,7 +227,8 @@ def add_server(ui):
             local_name="local",
             local_work=here,
             work=there,
-            allow_root_fs=False,
+            allow_root_fs=allow,
+            identity=token,
             json=False,
             yes=True,
         )
@@ -235,13 +241,13 @@ def add_server(ui):
                 if known and known["ssh"] == host and known["volume"]["work"] == there:
                     c.rpc(known, "probe")
                     ui.show(t("registered_ok"), alias, there)
-                    return
+                    return True
                 ui.show(t("link"), alias, there, c.PROGRAM + " servers")
                 return
             fault(ui, exc)
             continue
         ui.show(t("registered_ok"), alias, there)
-        return
+        return True
 
 
 def servers(ui):
@@ -592,6 +598,7 @@ def home(ui, explicit):
         values = dict(
             language=t(current["language"]),
             servers=t("registered", len(current["nodes"])),
+            here=current["project_name"] if current["project"] else t("missing_project"),
             python=t("mapped_count", len(current["environments"])),
             maps=t("registered", len(current["maps"])),
             vars=t("override_count", len(current["vars"]))
@@ -616,6 +623,10 @@ def home(ui, explicit):
                 servers(ui)
             elif not current["nodes"]:
                 ui.show(t(key), t("missing_node"))
+            elif key == "here":
+                from project_menu import project_page
+
+                project_page(ui)
             elif key == "python":
                 pythons(ui, explicit)
             else:

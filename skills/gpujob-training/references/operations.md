@@ -8,6 +8,7 @@ gpujob plan train.py --on worker:auto:4 --env torch --launcher torchrun --json
 gpujob run train.py --on worker:auto:4 --env torch --launcher torchrun --key REQUEST_ID --json
 gpujob run --on worker:cpu -- python -m package.evaluate --split test
 gpujob run infer.py --on worker:1 --include checkpoints/best.pt --out exp_v2 -- --weights checkpoints/best.pt --output exp_v2
+gpujob jobs --key REQUEST_ID --json
 gpujob jobs --json
 gpujob show 7 --json
 gpujob logs 7 -f
@@ -15,6 +16,8 @@ gpujob wait 7 --timeout 120 --json
 gpujob result 7 --json
 gpujob result 7 --to ./export-7
 ```
+
+5.4 的设置预览和 plan 均不提交。回执不明先按原请求键查账，核实前不重发。
 
 JSON 看 schema、ok、data 或 error.code / message / next。plan 看 environment.ready、method、fingerprint、inputs、budget、resolution 和 warnings。show 的 state 才是作业状态。按 physical、ended.start、ended.exit_code、receipt、clean.state 和真实指标交付。仅获授权时 cancel ID。
 

@@ -31,7 +31,7 @@ from worker import (
 PROGRAM = os.environ.get("GPUJOB_PROGRAM", "gpujob")
 CFG = P(os.environ.get("GPUJOB_CONFIG", P.home() / ".config" / PROGRAM)).absolute()
 BIN = P(os.environ.get("GPUJOB_BIN", P.home() / ".local/bin" / PROGRAM))
-VERSION = "5.3.0rc4"
+VERSION = "5.4.0rc1"
 ROOT = P(os.environ["GPUJOB_ROOT"]) if "GPUJOB_ROOT" in os.environ else None
 DEFAULT_WORK = ROOT / "runtime" if ROOT else P.home() / (PROGRAM + "-work")
 LOG = ROOT / "logs/service.log" if ROOT else CFG / "service.log"
@@ -96,7 +96,7 @@ def save_toml(p, data, update=False):
 
 
 def settings():
-    need((CFG / "settings.toml").is_file(), "run " + PROGRAM + " add SSH_ALIAS first", "CONFIG")
+    need((CFG / "settings.toml").is_file(), "run " + PROGRAM + " init first", "CONFIG")
     return toml(CFG / "settings.toml")
 
 
@@ -248,7 +248,7 @@ def transfer(n, src, dst, keys, push):
     return dict(seconds=round(time.monotonic() - t, 3), stats=stats)
 
 
-def provision(alias, host, root, sshconf="", allow=False, update=False):
+def provision(alias, host, root, sshconf="", allow=False, update=False, identity=None):
     name(alias)
     need(re.fullmatch(r"(?:[a-zA-Z0-9_.]+@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*", host), "use an SSH alias")
     cfg = settings()
@@ -289,7 +289,7 @@ try:
    ns['need'](ns['digest'](v)==expected,'node registration mismatch')
  else:
   ns['need'](not home.exists(),'node already registered')
-  v=ns['initialize'](%r,home.name,%r)
+  v=ns['initialize'](%r,home.name,%r,%r)
   home.mkdir(parents=True)
   ns['write'](home/'node.json',v)
  if not check:
@@ -307,6 +307,7 @@ except Exception as e:
         root,
         root,
         allow,
+        identity,
     )
     command = ssh(tmp) + [host, "/usr/bin/python3", "-I", "-B", "-"]
     try:
@@ -331,12 +332,12 @@ except Exception as e:
     return n
 
 
-def init_root(alias, path, allow=False):
+def init_root(alias, path, allow=False, identity=None):
     name(alias)
     safe(CFG)
     need(not (CFG / "settings.toml").exists(), "already initialized", "CONFLICT")
     key = secrets.token_hex(8)
-    vol = initialize(path, key, allow)
+    vol = initialize(path, key, allow, identity)
     vol["config"] = str(CFG / "volume.json")
     n = dict(name=alias, ssh="", volume=vol)
     save_toml(CFG / "nodes" / (alias + ".toml"), n)
@@ -401,7 +402,12 @@ def bind_resource(alias, src, assignments, manifest=None):
 
 
 def resource(alias, node):
-    x = registry("resources")[name(alias)]
+    if alias.startswith("map:"):
+        key = name(alias[4:])
+        loc = registry("maps").get(key, {}).get(node)
+        need(loc, "no mapped root on " + node + ": " + key, "RESOURCE")
+        return dict(loc, files={}, version=digest(loc))
+    x = registry("resources")[name(alias.removeprefix("resource:"))]
     need(node in x["locations"], "missing resource " + alias + " on " + node, "RESOURCE")
     files = read(CFG / "manifests" / x["version"])
     need(digest(files) == x["version"], "manifest altered", "CHECKSUM")

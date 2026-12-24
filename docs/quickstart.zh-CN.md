@@ -1,51 +1,40 @@
-# 第一次在另一台机器上运行脚本
+# 从零跑通一个远程 CPU 示例
 
-准备两台自己有使用权的 Linux 机器。一直在主机操作。下文用 worker 代表主机上已验证、可免交互登录的 SSH 别名。主机准备 Python 3.11+ 和 tmux，两端准备系统 Python 3.7+、rsync、findmnt。已有部署请跳到第 2 步，勿重复初始化。
+## 第一次使用
 
-## 1. 从本地解压目录安装
+控制端需要 Linux、Python 3.11+ 和 tmux，两端需要 rsync、findmnt 和系统 Python 3.7+。先确认控制端能用已有 SSH 别名登录目标机，已核实主机密钥。使用普通用户安装，训练环境单独选择。
+
+在已校验的源码包解压目录执行。`init` 选择两端独立的新工作目录，目标节点取名 `worker`。`config` 选「当前项目 → 启动向导 → worker → CPU」，选择汇总预览并保存。可在 Python 环境中填目标机的 `/usr/bin/python3`。本示例不需要 GPU 或第三方 Python 包。
 
 ```bash
 python3.11 install.py --user
 export PATH="$HOME/.local/bin:$PATH"
 gpujob --version
-gpujob add worker
-```
-
-如提示可选资源登记，可先跳过。若默认工作目录所在的卷不合适，按[手册](guide.zh-CN.md)指定独立数据盘目录。首次接入只需一次。
-
-喜欢键盘操作时，安装后可用 `gpujob config` → 服务器 → 添加，代替 `gpujob add worker`。选择可信 SSH 别名，核对两端专用工作根后保存。公共路径和解释器都可以以后再配。非交互调用用 `gpujob config --json`。
-
-## 2. 不用显卡先跑通
-
-在同一解压目录执行。示例只用系统 Python，并在新建的独立目录接收结果。
-
-```bash
+gpujob init
 demo=$(mktemp -d "$HOME/gpujob-demo.XXXXXX")
 cp examples/hello/hello.py "$demo/"
 cd "$demo"
-gpujob run hello.py --on worker:cpu --wait
+gpujob config
+gpujob plan hello.py
+gpujob run hello.py --wait
 cat outputs/metrics.json
-gpujob result --last --path
 ```
 
-看到 success 和 Hello GPUJob 后，文件已经在主机。若希望查看作业细节，用输出中的数字编号替换下文的 1。
+查看文件中的 `Hello GPUJob`、目标主机名和 `gpus: 0`。若 HOME 在系统盘，请在引导中选挂载数据盘下本人可写的父目录，专用子目录由工具创建。先有旧版请按[升级说明](upgrade.md)操作。
 
-## 3. 在自己的项目中使用现有环境
+- 菜单用 ↑↓、Enter、Esc，`?` 看详情。窄屏或没有方向键时按数字和回车，`0` 返回。随时可从首页切换语言。`init` 再进时沿用已完成步骤，暂时没有 SSH 可先跳过，选本机 CPU 测试。
+- 引导只查你选的 SSH 目标。使用单独 SSH 文件时运行 `gpujob init --ssh-config "$HOME/.ssh/lab.conf"`。请确认两端账号、挂载点、剩余空间和新建路径。已有工作根不能套用新路径。
+- 只需安装一次。源码安装默认入口在 `~/.local/bin`，新会话找不到时检查 PATH。使用配套 wheel 时在独立环境安装，不要重复执行源码安装器。`gpujob init` 起操作相同。
+- `gpujob jobs` 查编号，`gpujob logs 1 -f` 跟踪日志，`gpujob result 1` 核对回执。请用实际编号。重新跑示例时可加 `--out outputs/again` 避免旧结果冲突。
 
-在有 train.py 的项目根先查卡和环境。核实脚本实际写入 outputs，或用 `--out` 声明对应位置。下列命令假设有 0 至 3 号卡的使用权，目标环境名为 vlm-train。
+## 换成自己的脚本
+
+在项目根执行 `gpujob config`，按需选择「当前项目 → 启动向导 → 目标节点 → 自动选卡 → 1」。解释器已有记忆就沿用。模型绑定要与脚本接收的环境变量或路径参数相符。设置输出位置，预览后先选只读预检。检查命令、资源和输出，确认保存。只有持有该节点的运行许可时才执行最后一行。
 
 ```bash
-gpujob status
-gpujob env list worker
-gpujob plan train.py --on worker:0-3 --env vlm-train
-gpujob run train.py --on worker:0-3 --env vlm-train --remember entry
-gpujob jobs
-gpujob logs 1 -f
-gpujob result 1
+gpujob config get --entry train.py --json
+gpujob plan train.py
+gpujob run train.py
 ```
 
-不知道名字时直接 `gpujob run train.py --on worker:0-3`，按菜单核对完整路径和版本。已有唯一可靠选择时会直接提交。仅查看时务必使用 plan。记住后，同一入口和环境下可以省略环境参数。改变任务输出目录可避免与历史实验冲突。
-
-只要求该机器任意四卡就写 `worker:auto:4`。这只设置可见设备。项目平时用 torchrun 才加 `--launcher torchrun`。脚本参数放到 `--` 后。停止跟随日志不会取消任务，确实要终止才执行 `gpujob cancel 1`。
-
-[环境专项与故障排查](environments.zh-CN.md) · [资源映射](guide.zh-CN.md) · [升级、回退及卸载](upgrade.md)
+启动器按原项目选。普通 Python 可见多张卡时不会自动启动 DDP。程序参数放到 `--` 后。[配置详解](guide.zh-CN.md) · [错误处理](recovery.md) · [已有环境](environments.zh-CN.md)

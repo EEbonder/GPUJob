@@ -15,7 +15,6 @@ from config import (
     VERSION,
     bind_env,
     bind_resource,
-    init_root,
     name,
     nodes,
     provision,
@@ -27,6 +26,7 @@ from config import (
     transfer,
     work,
 )
+from preferences import interactive
 from scheduler import (
     DONE,
     alive,
@@ -41,7 +41,6 @@ from scheduler import (
     job_rpc,
     recover,
     rows,
-    schema,
     start,
     stop,
     submit,
@@ -52,7 +51,6 @@ from scheduler import (
 import cluster
 import selection
 import config
-import os
 import delivery
 
 
@@ -67,13 +65,31 @@ def parser():
         description="Settings / 设置 · language (auto, zh-CN, en), on_busy (queue, fail), timeout (0..2147483647 s), vars.NAME",
         epilog="config set on_busy fail · config unset timeout · config get --json · 仅终端打开菜单，非交互只读 / Interactive menu in a TTY, otherwise read-only by default.",
     )
-    s.add_argument("op", nargs="?", choices=["get", "set", "unset"])
+    s.add_argument("op", nargs="?", choices=["get", "set", "unset", "apply", "reset"])
     s.add_argument("key", nargs="?", help="Setting / 设置项")
     s.add_argument("value", nargs="?", help="New value / 新值")
     s.add_argument("--project", metavar="DIR", help="Explicit project / 显式选择项目目录")
     s.add_argument("--entry", help="Query script or task / 查询脚本或任务")
     s.add_argument("--replace", action="store_true", help="Confirm variable override / 确认覆盖项目变量")
     s.add_argument("--no-input", action="store_true", help="Local summary / 只读本地摘要")
+    s.add_argument("--on", help="Project target or ask / 项目目标或 ask")
+    s.add_argument("--busy", dest="on_busy", choices=["queue", "fail"])
+    s.add_argument("--timeout", help="Job timeout / 运行超时 30s, 20m, 2h, 0")
+    s.add_argument("--env")
+    s.add_argument("--launcher", choices=["python", "torchrun", "bash", "argv"])
+    for flag, dest in (
+        ("out", "outputs"),
+        ("required", "required"),
+        ("arg", "args"),
+        ("include", "include"),
+        ("bind", "bind"),
+    ):
+        s.add_argument("--" + flag, dest=dest, action="append", help="Repeatable / 可重复")
+    s.add_argument("--clear", action="append", default=[], help="Inherit a field / 清除覆盖")
+    s.add_argument("--preview", action="store_true", help="Preview changes only / 仅预览")
+    s.add_argument("--plan", metavar="SCRIPT", help="Check draft, no write / 草稿预检")
+    s.add_argument("--expect", help="Match revision / 版本冲突检查")
+    s.add_argument("--write-project", action="store_true", help="Create gpujob.toml / 新建项目文件")
     s = sub.add_parser("discover")
     s.add_argument("--ssh-config", default="")
     s.add_argument("--check")
@@ -83,14 +99,21 @@ def parser():
     s.add_argument("--ssh-config", default="")
     s.add_argument("--local-name", default="local")
     s.add_argument("--local-work")
+    s.add_argument("--identity", help="Remote path identity from init --probe / 远端目录身份")
     s.add_argument("--work")
     s.add_argument("--allow-root-fs", action="store_true")
     s.add_argument("-y", "--yes", action="store_true")
     sub.add_parser("servers")
     sub.add_parser("remove").add_argument("name")
-    s = sub.add_parser("init")
+    s.add_argument("--no-input", action="store_true")
+    s = sub.add_parser("init", description="Select private work roots / 选择专属工作目录")
     s.add_argument("--name", default="local")
-    s.add_argument("--work", required=True)
+    s.add_argument("--work")
+    s.add_argument("--probe", action="store_true", help="Read-only work paths / 只读候选")
+    s.add_argument("--ssh")
+    s.add_argument("--ssh-config", default="")
+    s.add_argument("--identity", help="Expected path identity / 复核目录身份")
+    s.add_argument("--no-input", action="store_true")
     s.add_argument("--allow-root-fs", action="store_true")
     s = sub.add_parser("node")
     s.add_argument("op", choices=["add", "list", "update"])
@@ -210,6 +233,7 @@ def parser():
             s.add_argument("--key")
     s = sub.add_parser("jobs")
     s.add_argument("--all", action="store_true")
+    s.add_argument("--key", help="Look up a request / 按请求键查账")
     sub.add_parser("history")
     s = sub.add_parser("rescue", help="copy selected retained files without cleaning or running")
     s.add_argument("id", type=int)
@@ -279,6 +303,7 @@ def hint(code, i=None):
         RESOURCE="resource list",
         BUSY="status",
         PATH="project list",
+        TARGET="config",
         INVALID="run --help",
         LARGE="run --help",
     )
@@ -394,6 +419,64 @@ def inspect_nodes(a):
         )
 
 
+def plan_args(script):
+    a = parser().parse_args(["plan", script, "--no-input"])
+    a.extra = []
+    return a
+
+
+def submit_run(a):
+    from worker import lock
+    from profiles import state, locate
+
+    quick = False
+    while True:
+        try:
+            with lock(CFG / "register.lock", True):
+                if quick:
+                    need(
+                        state(locate()[0])["revision"] == quick, "configuration changed", "CONFLICT"
+                    )
+                return submit(a)
+        except Exception as exc:
+            if quick:
+                from project_menu import ui_message
+
+                try:
+                    accepted = rows("request=?", (a.key,))
+                except Exception:
+                    message = ui_message("check_key")
+                else:
+                    message = (
+                        ui_message("found_key").format(accepted[0]["id"])
+                        if accepted
+                        else ui_message("saved_only")
+                    )
+                print(message, file=sys.stderr)
+                raise
+            if not isinstance(exc, Problem) or not interactive(a):
+                raise
+            choice = getattr(exc, "details", {}).get("requires_choice")
+            if (
+                a.entry
+                and (exc.code == "TARGET" or (choice and not a.env))
+                and not state(locate()[0])["configured"]
+            ):
+                from project_menu import quick_setup
+
+                quick = quick_setup(a)
+                if not quick:
+                    return None
+            elif (
+                choice
+                and not getattr(a, "menu_selected", False)
+                and (not a.env or exc.code == "ENV_AMBIGUOUS")
+            ):
+                selection.menu(a, exc)
+            else:
+                raise
+
+
 def run_cli(a):
     cmd = a.cmd
     if cmd == "config":
@@ -409,9 +492,7 @@ def run_cli(a):
     if cmd == "remove":
         return cluster.remove(a.name)
     if cmd == "init":
-        info = init_root(a.name, a.work, a.allow_root_fs)
-        schema()
-        return dict(node=info["name"], work=info["volume"]["work"])
+        return cluster.init(a, interactive(a))
     if cmd == "env" and a.op == "inspect":
         import environments
 
@@ -482,35 +563,11 @@ def run_cli(a):
         return inspect_nodes(a)
     if cmd in ("plan", "run"):
         if cmd == "run" and not a.dry_run:
-            from worker import lock
-
-            while True:
-                try:
-                    with lock(CFG / "register.lock", True):
-                        return submit(a)
-                except Problem as exc:
-                    if (
-                        not getattr(exc, "details", {}).get("requires_choice")
-                        or getattr(a, "menu_selected", False)
-                        or (a.env and exc.code != "ENV_AMBIGUOUS")
-                        or a.json
-                        or a.no_input
-                        or not sys.stdin.isatty()
-                        or not sys.stdout.isatty()
-                        or any(
-                            os.getenv(k)
-                            for k in (
-                                "CI",
-                                "CODEX_THREAD_ID",
-                                "CODEX_SANDBOX",
-                                "GPUJOB_NONINTERACTIVE",
-                            )
-                        )
-                    ):
-                        raise
-                    selection.menu(a, exc)
+            return submit_run(a)
         return submit(a)
     if cmd == "jobs":
+        if a.key:
+            return [public(v) for v in rows("request=?", (a.key,))]
         return [public(v) for v in rows()[::-1][: None if a.all else 15]]
     if cmd == "service":
         if a.op == "foreground":
@@ -789,7 +846,7 @@ def main():
     raw = sys.argv[1:]
     if not raw:
         print(
-            f"{PROGRAM} {VERSION} · {PROGRAM} discover → {PROGRAM} add SSH_ALIAS → {PROGRAM} run SCRIPT --on SSH_ALIAS:cpu --wait\n{PROGRAM} status | jobs | logs ID | result ID | --help"
+            f"{PROGRAM} {VERSION} · {PROGRAM} init → {PROGRAM} config → {PROGRAM} run SCRIPT --on SSH_ALIAS:cpu --wait\n{PROGRAM} status | jobs | logs ID | result ID | --help"
         )
         return 0
     cut = raw.index("--") if "--" in raw else len(raw)
@@ -806,6 +863,8 @@ def main():
         a.extra = extra
         need(not extra or a.cmd in ("plan", "run"), "unexpected trailing command")
         out = run_cli(a)
+        if out is None:
+            return 0
         if a.cmd == "run" and a.wait and not a.dry_run:
             if not js:
                 display(a, out)
@@ -833,7 +892,7 @@ def main():
             PROGRAM
             + " "
             + {
-                "CONFIG": "add SSH_ALIAS",
+                "CONFIG": "init",
                 "ENV": "env list",
                 "DEPENDENCY": "env inspect",
                 "SOURCE_ENV": "env inspect",

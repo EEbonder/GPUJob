@@ -5,11 +5,11 @@ description: GPUJob 跨项目设置、查卡、SSH 节点接入、选择目标�
 
 # GPUJob
 
-5.3.0rc4 起人工设置使用 `gpujob config`。Agent 只通过标准 CLI 和 JSON 操作，先 `gpujob config --json` 看本地摘要，不模拟按键。按[接入与设置](references/profiles.md)核对现有值及作用范围，只有明确授权修改时才写入。旧版本先核对帮助，不调用不存在的接口。
+GPUJob 5.4.0rc1。人工首次设置用 `gpujob init`，日常用 `gpujob config`。Agent 只调用 CLI 和 JSON，不代按键。先按意图区分查询、草稿预检、持久设置与提交。查询只读。旧版先核对帮助。
 
 1. 优先使用统一入口 `gpujob`。首次核对 `command -v gpujob`、`gpujob --version`。接入和环境问题见 [项目接入](references/profiles.md)。数字 ID 属于当前队列，旧编号先查 `gpujob history --json`。历史索引只读。`v50:1` 表示历史作业，用 `gpujob show v50:1 --json`。不要将版本前缀当作节点名。
 2. 只查机器或显卡占用时只调用该入口的 `status --json`，按节点报告空闲物理卡、预留和不可达。无法访问设备时如实说明进程权限或沙箱限制，不把探测失败报成设备故障，不追踪系统调用或绕过沙箱。不要提交、登记、构建或自动修复。只预检使用 `plan --json`，明确哪些准备尚未完成。
-3. 运行前查看当前路径、项目根、AGENTS.md、README、入口、参数、已有环境、输入与输出。一次性运行直接给脚本或完整命令，不要求用户写 TOML。已有登记用 `project list --json`、`project show NAME --json` 核实并复用。须持久登记时遵循 [配置约定](references/profiles.md)，只在授权范围写外部配置。
+3. 运行前查看当前路径、项目根、AGENTS.md、README、入口、参数、已有环境、输入与输出。一次性运行直接给脚本或完整命令，不要求用户写 TOML。已有登记用 `project list --json`、`project show NAME --json` 核实并复用。用 `gpujob config get --entry train.py --json` 查入口生效值和来源。须持久设置时遵循 [配置约定](references/profiles.md)，只在授权范围写外部配置。
 4. “在 A100 上任选四张空闲卡”用 `--on a100:auto:4`，允许不连续，不足时原机排队。指定 0–3 用 `a100:0-3`。只有明确允许任意一台机器才用 `auto:4`。单个任务不跨机拼卡。按项目真实约定决定是否加 torchrun，不推断训练参数或改写业务脚本。
 5. 按[环境决策](references/environments.md)核实已有解释器和用户选择，默认不准备新环境。先核实 map、env、plan 的资源、依赖、预算、执行命令和告警。缺模型身份、训练入口、实验设置或超出许可时只问缺项。授权明确且条件齐备才以相同参数 `run`，用唯一 `--key` 避免重发，保存数字 ID。不要自行编写 SSH 同步、环境迁移、选卡或清理服务。
 6. 长任务交给 GPUJob。按 [命令与恢复](references/operations.md) 核对真实分配、退出码、结果文件、回执和清理。区分排队、环境准备、训练、回收和未核实状态。调度恢复不得代替训练脚本的断点续训。程序非零退出时保留原错和已有产物，禁止根据堆栈自行更换环境、改依赖、改参数或重跑。

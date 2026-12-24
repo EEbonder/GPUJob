@@ -150,21 +150,126 @@ def check_mount(path, expected):
     )
 
 
-def initialize(work, cluster, root_ok=False):
+def work_info(work, root_ok=False):
+    """Probe an exact destination. Never create its parent on a missing mount."""
     w = safe(P(work).expanduser())
-    need(
-        len(w.parts) >= 3 and w != P.home() and w not in P.home().parents,
-        "choose a dedicated working directory",
+    parent = w.parent
+    need(parent.is_dir(), "missing parent or mount: " + str(parent), "MOUNT")
+    m = mount(parent)
+    st = parent.stat()
+    space = shutil.disk_usage(str(parent))
+    fs = os.statvfs(str(parent))
+    system = st.st_dev == P("/").stat().st_dev or m[0] == "/"
+    writable = os.access(str(parent), os.W_OK | os.X_OK) and not fs.f_flag & os.ST_RDONLY
+    existing = (w / ".volume").is_file()
+    error = ""
+    if st.st_dev != P(m[0]).stat().st_dev or system and not root_ok:
+        error = "MOUNT"
+    elif w.exists() or len(w.parts) < 3 or w == P.home() or w in P.home().parents:
+        error = "CONFLICT"
+    elif not writable or st.st_uid not in (0, os.getuid()):
+        error = "PERMISSION"
+    elif any(
+        (d / ".volume").exists() or (d / ".git").exists() or (d / "gpujob.toml").exists()
+        for d in (parent, *parent.parents)
+    ):
+        error = "CONFLICT"
+    elif space.free <= 8 * 2**30 or (fs.f_files and fs.f_favail < 64):
+        error = "SPACE"
+    return dict(
+        parent=str(parent),
+        path=str(w),
+        host=socket.gethostname(),
+        mount=m,
+        device=st.st_dev,
+        writable=writable,
+        system=system,
+        existing=existing,
+        free=space.free,
+        used_percent=round(space.used * 100 / max(1, space.total), 1),
+        inodes=fs.f_favail,
+        error=error,
+        identity=digest([str(w), m, st.st_dev, st.st_ino, os.getuid(), socket.gethostname()]),
     )
-    m = mount(w)
-    need(
-        m[0] != "/" or P.home() in w.parents or root_ok,
-        "path is on /; verify mount or explicitly use --allow-root-fs during registration",
-        "MOUNT",
+
+
+def work_options(program, path=None, default=None, root_ok=False):
+    """Bounded lookup of personal locations only, no enumeration of user directories."""
+    import pwd
+
+    account = pwd.getpwuid(os.getuid()).pw_name
+    paths = [path] if path else [default or P.home() / (program + "-work")]
+    if not path:
+        for row in P("/proc/self/mountinfo").read_text().splitlines():
+            prefix, fs = row.split(" - ", 1)
+            if fs.split()[0] not in ("xfs", "ext4", "btrfs", "zfs", "lustre"):
+                continue
+            m = P(prefix.split()[4])
+            if (
+                m == P("/")
+                or len(m.parts) > 4
+                or set(m.parts).intersection(
+                    {"home", "run", "proc", "sys", "dev", "etc", "tmp", "usr", "var"}
+                )
+            ):
+                continue
+            base = m / account
+            if base.is_dir() and not base.is_symlink() and base.stat().st_uid == os.getuid():
+                paths.append(base / (program + "-work"))
+            if len(paths) >= 12:
+                break
+    options = []
+    for candidate in dict.fromkeys(map(str, paths)):
+        try:
+            options.append(work_info(candidate, root_ok))
+        except (Problem, OSError) as e:
+            if path:
+                raise
+            options.append(dict(path=candidate, error=getattr(e, "code", "PATH")))
+    valid = [x for x in options if not x["error"]]
+    recommended = valid[0]["path"] if valid else None
+    quota = None
+    if shutil.which("quota"):
+        try:
+            r = sp.run(["quota", "-s"], timeout=2, stdout=sp.PIPE, stderr=sp.DEVNULL)
+            if r.returncode == 0:
+                quota = r.stdout.decode(errors="replace").strip()[:512] or None
+        except (OSError, sp.TimeoutExpired):
+            pass
+    return dict(
+        host=socket.gethostname(),
+        account=account,
+        choices=options,
+        recommended=recommended,
+        quota=quota,
     )
-    need(w.parent.is_dir(), "parent must already exist: " + str(w.parent))
-    need(not w.exists(), "refusing to adopt existing directory " + str(w))
-    w.mkdir(mode=0o700)
+
+
+def initialize(work, cluster, root_ok=False, identity=None):
+    info = work_info(work, root_ok)
+    w = P(info["path"])
+    need(not identity or identity == info["identity"], "mount, account or parent changed", "MOUNT")
+    need(
+        not info["error"],
+        "choose another dedicated work path: " + str(w) + " (check mount, owner and 8 GiB reserve)",
+        info["error"],
+    )
+    m = info["mount"]
+    # Pin the checked parent across mkdir. A lost mount cannot redirect it to /.
+    fd = os.open(str(w.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        need(
+            os.fstat(fd).st_dev == info["device"]
+            and os.path.samestat(os.fstat(fd), w.parent.stat()),
+            "work parent changed",
+            "MOUNT",
+        )
+        check_mount(w.parent, m)
+        os.mkdir(w.name, mode=0o700, dir_fd=fd)
+    finally:
+        os.close(fd)
+    check_mount(w, m)
+    need(w.stat().st_dev == info["device"], "work volume changed", "MOUNT")
     marker = secrets.token_hex(16)
     write(w / ".volume", dict(cluster=cluster, marker=marker))
     for k in ("jobs", "receipts", "locks", "tmp", "cache", "resources", "pending", "submissions"):

@@ -141,7 +141,16 @@ def summary(data, sel, ident=None):
         budget=s.get("budget"),
         logical=list(range(len(s["cards"]))),
         inputs=s.get("transfer_plan", {}),
-        decisions=data.get("decisions", {}),
+        decisions=dict(
+            data.get("decisions", {}), env=(s.get("environment") or {}).get("origin", "default")
+        ),
+        bindings={
+            k: dict(
+                ref=data["bindings"][k],
+                state="verified" if s["strict"] and v["files"] else "reachable",
+            )
+            for k, v in s["resources"].items()
+        },
         cwd=s["cwd"],
         resolution=list(itertools.islice(s.get("route", {}).get("paths", {}).items(), 20)),
         project=data["project"],

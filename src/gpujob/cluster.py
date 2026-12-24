@@ -1,6 +1,6 @@
 """Explicit SSH alias discovery. Never expand Match exec or connect to a discovered host."""
 from pathlib import Path as P
-import glob, shlex, re, secrets, sys
+import glob, shlex, re, secrets
 import config as c
 from worker import need, Problem, safe, lock
 
@@ -91,6 +91,80 @@ print(json.dumps(dict(sha=hashlib.sha256(b).hexdigest(),echo=b.hex(),account=pwd
     return x
 
 
+def workspace(host=None, conf="", path=None, allow=False):
+    """Read-only bootstrap probe, also usable before a worker exists."""
+    if not host:
+        from worker import work_options
+
+        return work_options(c.PROGRAM, path, str(c.DEFAULT_WORK), allow)
+    checked = probe(host, conf)
+    request = (c.PROGRAM, path, None, allow)
+    source = (c.HERE / "worker.py").read_text()
+    script = """import json
+ns=dict(__name__="inspect", __file__="worker.py")
+exec(compile(%r,"worker.py","exec"),ns)
+try:
+ print(json.dumps(ns["work_options"](*%r)))
+except Exception as e:
+ print(json.dumps(dict(error=getattr(e,'code','PATH'),message=str(e))))
+""" % (
+        source,
+        request,
+    )
+    report = c.transport(
+        c.ssh(dict(ssh_config=conf)) + [host, "/usr/bin/python3", "-I", "-B", "-"],
+        script.encode(),
+        25,
+    )
+    need(
+        report["host"] == checked["host"] and report["account"] == checked["account"],
+        "SSH destination changed",
+        "IDENTITY",
+    )
+    return dict(report, checked=checked)
+
+
+def initialized():
+    return (c.CFG / "settings.toml").is_file()
+
+
+def start_local(alias, path, allow=False, identity=None):
+    from scheduler import schema
+
+    safe(c.CFG).mkdir(exist_ok=True, parents=True)
+    with lock(c.CFG / "register.lock", True):
+        if initialized():
+            n = c.local()
+            c.work()
+            need(
+                str(P(path).expanduser()) == n["volume"]["work"],
+                "registered work root is fixed; use the migration guide",
+                "CONFLICT",
+            )
+        else:
+            n = c.init_root(alias, path, allow, identity)
+        schema()
+    return dict(node=n["name"], work=n["volume"]["work"])
+
+
+def init(a, interactive):
+    if a.probe:
+        return workspace(a.ssh, a.ssh_config, a.work, a.allow_root_fs)
+    need(not a.ssh, "use init --probe --ssh HOST or add HOST", "USAGE")
+    if a.work:
+        return start_local(a.name, a.work, a.allow_root_fs, a.identity)
+    if interactive:
+        from onboarding import teach
+
+        return teach(a)
+    ready = initialized()
+    return dict(
+        initialized=ready,
+        nodes={k: n["volume"]["work"] for k, n in c.nodes().items()} if ready else {},
+        next=c.PROGRAM + (" config --json" if ready else " init --probe --json"),
+    )
+
+
 def add(a, expected=None):
     from scheduler import schema
 
@@ -124,7 +198,10 @@ def add(a, expected=None):
             need(
                 n["ssh"] == host
                 and (not conf or n["ssh_config"] == conf)
-                and (not a.work or "~" in a.work or n["volume"]["work"] == a.work),
+                and (
+                    not a.work
+                    or n["volume"]["work"] == a.work.replace("~/", checked["home"] + "/", 1)
+                ),
                 "alias already bound to different settings",
                 "CONFLICT",
             )
@@ -148,7 +225,14 @@ def add(a, expected=None):
                 reused = False
     # Probe a retired node or initialize a new worker outside the registry lock.
     if not reused:
-        n = c.provision(alias, host, a.work or "~/" + c.PROGRAM + "-work", conf, a.allow_root_fs)
+        n = c.provision(
+            alias,
+            host,
+            a.work or "~/" + c.PROGRAM + "-work",
+            conf,
+            a.allow_root_fs,
+            identity=getattr(a, "identity", None),
+        )
     x = c.rpc(n, "inventory")
     need(
         x["hostname"] == checked["host"] and x["uid"] == checked["user"],
@@ -165,13 +249,6 @@ def add(a, expected=None):
             )
             retired.rename(dest)
         need(c.nodes().get(alias) == n, "node changed", "CONFLICT")
-    if not a.json and sys.stdin.isatty() and not a.yes:
-        import mappings, environments
-
-        while input("Map shared files now? [y/N] ").lower() == "y":
-            mappings.wizard(alias)
-        if input("Map a Python environment? [y/N] ").lower() == "y":
-            environments.wizard(alias)
     return dict(
         name=alias,
         reused=reused,

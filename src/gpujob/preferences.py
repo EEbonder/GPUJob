@@ -1,5 +1,5 @@
 """Controller-only preferences. The same resolution is used by config and job snapshots."""
-import os, re
+import os, re, sys
 from pathlib import Path as P
 import config as c
 from worker import need, Problem, lock, safe
@@ -48,9 +48,18 @@ def sections(profile):
 
 
 def public_profile(profile):
+    import profiles
+
     for section in sections(profile):
         if "vars" in section:
             section["vars"] = public_vars(section["vars"])
+        for key in ("args", "command", "env"):
+            if key in section and (
+                profiles.is_private(section[key])
+                or isinstance(section[key], list)
+                and any(profiles.is_private(x) for x in section[key])
+            ):
+                section[key] = None
     return profile
 
 
@@ -136,17 +145,9 @@ def context(explicit=False, entry=None):
 
     data = load()
     root, profile, _, known = project.locate(None)
-    private = [c.CFG, P.home() / ".ssh", P.home() / ".codex", P.home() / ".config"]
-    if c.ROOT:
-        private.append(c.ROOT)
-    if (c.CFG / "settings.toml").is_file():
-        private.append(P(c.local()["volume"]["work"]))
-    usable = (
-        (known or explicit or str(root) in data.get("projects", {}))
-        and root != P.home()
-        and len(root.parts) >= 3
-        and not any(root == p or p in root.parents or root in p.parents for p in private)
-    )
+    import profiles
+
+    usable = (known or explicit or str(root) in data.get("projects", {})) and profiles.allowed(root)
     if explicit or entry:
         need(usable, "choose a project with config --project DIR", "PROJECT")
     if not usable:
@@ -171,14 +172,25 @@ def summary(explicit=False, entry=None):
         maps=sorted(c.registry("maps")),
         overrides=sorted(data.get("projects", {}).get(str(root), {}).get("vars", {})),
     )
+    if root is not None:
+        import profiles
+
+        script = (
+            str((P.cwd() / entry).relative_to(root))
+            if entry and (P.cwd() / entry).is_file()
+            else entry
+        )
+        result.update(profiles.describe(root, profile, layer, script, result["sources"]))
+        result["sources"].update(result.pop("field_sources"))
     return result
 
 
 def change(key, value, explicit=False, replace=False, expected=None):
     """Never prompt or perform SSH under the registration lock."""
     if key == "timeout" and value is not None:
-        need(re.fullmatch("[0-9]{1,10}", value), "timeout: 0..2147483647 seconds", "PREFERENCE")
-        value = int(value)
+        from profiles import seconds
+
+        value = seconds(value)
     is_var = key.startswith("vars.")
     if not is_var:
         need(key in DEFAULTS, "unknown setting", "PREFERENCE")
@@ -231,24 +243,49 @@ def change(key, value, explicit=False, replace=False, expected=None):
         c.save_toml(c.CFG / "preferences.toml", data, True)
 
 
+def interactive(a):
+    return (
+        not (
+            a.json
+            or getattr(a, "no_input", False)
+            or any(
+                os.getenv(k)
+                for k in ("CI", "CODEX_THREAD_ID", "CODEX_SANDBOX", "GPUJOB_NONINTERACTIVE")
+            )
+        )
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+    )
+
+
 def command(a):
-    import sys
+    from profiles import FIELDS
 
     if a.project:
         p = safe(P(a.project).expanduser().absolute())
         need(p.is_dir(), "choose an existing project directory", "PROJECT")
         os.chdir(p)
     explicit = bool(a.project)
+    if a.op in ("apply", "reset"):
+        import profiles
+
+        return profiles.configure(a)
+    need(
+        not (
+            a.plan
+            or a.preview
+            or a.write_project
+            or a.clear
+            or a.expect
+            or a.bind
+            or any(getattr(a, k, None) is not None for k in FIELDS)
+        ),
+        "use config apply for project fields",
+        "USAGE",
+    )
     if a.op is None:
         need(not (a.key or a.value or a.replace), "config set KEY VALUE", "USAGE")
-    if (
-        a.op is None
-        and not (
-            a.entry or a.no_input or a.json or os.getenv("CI") or os.getenv("GPUJOB_NONINTERACTIVE")
-        )
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-    ):
+    if a.op is None and not a.entry and interactive(a):
         from tui import run
 
         run(explicit)
@@ -273,6 +310,8 @@ def command(a):
                 source=info["var_sources"].get(k),
                 project=info["project"],
             )
+        if a.key in info.get("values", {}):
+            return dict(key=a.key, value=info["values"][a.key], source=info["sources"][a.key])
         need(a.key in DEFAULTS, "unknown setting", "PREFERENCE")
         return dict(key=a.key, value=info[a.key], source=info["sources"][a.key])
     return info

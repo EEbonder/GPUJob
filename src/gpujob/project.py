@@ -1,6 +1,7 @@
 """Direct scripts, argv and named tasks use the same manifest."""
 import environments
 import preferences
+import profiles
 import mappings
 import fnmatch, shutil
 import os
@@ -9,7 +10,7 @@ import shlex
 import time
 from pathlib import Path as P
 from worker import digest, mount, stamp, Problem, declared, need, read, rel, safe, signature, walk
-from config import ROOT, CFG, name, nodes, registry, resource, rpc, settings, toml, work
+from config import ROOT, CFG, name, nodes, registry, resource, rpc, settings, work
 
 SKIP = {
     ".git",
@@ -95,48 +96,22 @@ def targets(expr):
     return n, len(cards), cards
 
 
-def locate(entry):
-    cwd = P.cwd()
-    configs = registry("projects")
-    profile = None
-    boundary = cwd
-    for d in (cwd, *cwd.parents):
-        matches = [x for x in configs.values() if P(x["source"]) == d]
-        need(len(matches) <= 1, "multiple external registrations")
-        if matches:
-            profile = matches[0]
-            root = d
-            break
-        direct = [x for x in [d / "gpujob.toml", d / ".gpujob.toml"] if x.is_file()]
-        if direct:
-            need(len(direct) == 1, "choose a single gpujob.toml")
-            profile = toml(direct[0])
-            root = d
-            break
-        if (d / ".git").exists():
-            boundary = d
-            break
-    known = profile is not None or (boundary / ".git").exists()
-    if profile is None:
-        root = boundary
-        profile = {}
-    if (
-        entry
-        and "/" in entry
-        and entry.split("/")[0] in configs
-        and not (cwd / entry).exists()
-        and not entry.endswith((".py", ".sh"))
-    ):
-        key, entry = entry.split("/", 1)
-        profile = configs[key]
-        root = P(profile["source"])
-        known = True
-    return root, profile, entry, known
+def locate(entry, draft=None):
+    root, entry, known = profiles.locate(entry)
+    data = profiles.state(root)
+    if draft is not None:
+        need(
+            root == draft["root"] and data["revision"] == draft["revision"],
+            "reload configuration",
+            "CONFLICT",
+        )
+    changes = draft["changes"] if draft is not None else data["current"]
+    return root, profiles.merge(data["base"], changes), entry, known
 
 
-def resolve(entry, argv):
+def resolve(entry, argv, draft=None):
     cwd = P.cwd()
-    root, profile, entry, _ = locate(entry)
+    root, profile, entry, _ = locate(entry, draft)
     need(
         safe(root).is_dir() and root != P.home() and len(root.parts) >= 3,
         "choose a project directory",
@@ -145,7 +120,7 @@ def resolve(entry, argv):
     for private in (
         *managed,
         CFG,
-        work(),
+        *([work()] if (profiles.c.CFG / "settings.toml").is_file() else []),
         P.home() / ".ssh",
         P.home() / ".codex",
         P.home() / ".config",
@@ -169,7 +144,7 @@ def resolve(entry, argv):
         if entry in tasks and not entry.endswith((".py", ".sh")):
             layer = tasks[entry]
             opt.update(layer)
-            cmd = opt["command"] + argv
+            cmd = opt["command"] + opt.get("args", []) + argv
             launch = opt.get("launcher", "argv")
         else:
             p = (cwd / entry).absolute()
@@ -184,14 +159,14 @@ def resolve(entry, argv):
             launch = opt.get("launcher", {"py": "python", "sh": "bash"}.get(p.suffix[1:], "argv"))
             opt.setdefault("cwd", str(cwd.relative_to(root)))
             script = os.path.relpath(p, root / opt["cwd"])
-            cmd = ([script] if launch != "argv" else ["./" + script]) + argv
+            cmd = ([script] if launch != "argv" else ["./" + script]) + opt.get("args", []) + argv
             opt["_script"] = k
     need(
         isinstance(cmd, list) and cmd and all(isinstance(v, str) and "\0" not in v for v in cmd),
         "expected command array",
     )
     need(
-        not re.search(r"(?i)--(password|api[-_]key|token|secret)(?:=| |$)", " ".join(cmd)),
+        not profiles.is_private(" ".join(cmd)),
         "do not pass credentials",
     )
     opt["_profile"], opt["_entry"] = profile, layer
@@ -277,7 +252,10 @@ def discover(root, outputs, include, only, exclude=(), protected=()):
 
 
 def build(a):
-    root, opts, cmd, launch = resolve(a.entry, a.extra)
+    root, opts, cmd, launch = resolve(a.entry, a.extra, getattr(a, "draft", None))
+    values, sources = profiles.resolved_fields(
+        opts["_profile"], opts["_entry"], opts.get("_script"), a
+    )
     need(not opts.get("review"), opts.get("review", ""), "REVIEW")
     if a.launcher:
         launch = a.launcher
@@ -287,7 +265,13 @@ def build(a):
     busy = options["on_busy"]
     need(launch in ("argv", "python", "torchrun", "bash"), "invalid launcher")
     need(not a.launcher or a.entry, "use --launcher with a script or named task")
-    expr = a.on or opts.get("on", settings()["local"] + ":cpu")
+    expr = values["on"]
+    need(
+        expr and expr != "ask" or expr is None and (opts["_profile"] or not a.entry),
+        "choose --on NODE:cpu or NODE:auto:N; see " + profiles.c.PROGRAM + " config",
+        "TARGET",
+    )
+    expr = expr or settings()["local"] + ":cpu"
     import config
 
     host, sep, rest = expr.partition(":")
@@ -295,7 +279,7 @@ def build(a):
         expr = config.node_key(host) + ":" + rest
     node, count, exact = targets(expr)
     need(launch != "torchrun" or count > 0, "torchrun needs GPUs")
-    outputs = a.out or opts.get("outputs", ["outputs"])
+    outputs = values["outputs"]
     need(
         isinstance(outputs, list) and outputs and len(outputs) == len(set(outputs)),
         "outputs must be a non-empty list",
@@ -328,7 +312,7 @@ def build(a):
         need(not sensitive(rel(k)) and k != ".git" and not k.startswith(".git/"), "unsafe output")
         if (root / k).exists():
             need(safe(root / k).is_dir(), "choose an output directory")
-    include = a.include + opts.get("include", [])
+    include = values["include"]
     need(
         all(not declared(k, [d for d in outputs if d != k]) for k in outputs), "overlapping outputs"
     )
@@ -395,14 +379,20 @@ def build(a):
                 pins[dst] = expected[k]
             extras.add(dst)
 
-    bindings = opts.get("resources", {})
+    bindings = values["resources"]
     for k in bindings:
         preferences.variable(k)
+        need(
+            k not in options["vars"] and k not in a.path_env,
+            "reserved resource binding",
+            "VARIABLE",
+        )
+    profiles.validate({}, dict(resources=bindings, args=cmd, on=expr))
     literals = {k for k, src in options["var_sources"].items() if src == "override"}
     variables = {k: v for k, v in options["vars"].items() if k not in literals}
     wd = opts.get("cwd", ".")
     need(wd == "." or any(k.startswith(rel(wd) + "/") for k in source), "cwd not in source tree")
-    required = [rel(k) for k in opts.get("required", [])]
+    required = [rel(k) for k in values["required"]]
     streams = opts.get("checkpoint_streams", {})
     markers = opts.get("publish", [])
     need(
@@ -456,6 +446,8 @@ def build(a):
         routing["limits"],
     )
     fingerprints = {k: stamp(root / k) for k in spec["cacheable"]}
+    if count > 1 and launch == "python":
+        warnings.append("Python exposes multiple GPUs; it does not launch DDP / 只设置可见设备，不自动启动 DDP")
     categories = {
         key: "model"
         if key.endswith((".pt", ".pth", ".bin", ".safetensors", ".ckpt", ".onnx"))
@@ -467,14 +459,13 @@ def build(a):
         code_fingerprints=fingerprints,
         categories=categories,
         routing=routing,
-        runtime=environments.freeze(root, a, a.env or opts.get("env"), opts, launch, cmd),
+        runtime=environments.freeze(root, a, values["env"], opts, launch, cmd),
         decisions=dict(
             on_busy=options["sources"]["on_busy"],
             timeout=options["sources"]["timeout"],
             vars=options["var_sources"],
-            target="cli" if a.on else "project" if opts.get("on") else "default",
-            launcher="cli" if a.launcher else "project" if "launcher" in opts else "entry",
-            outputs="cli" if a.out else "project" if opts.get("outputs") else "default",
+            target=sources["on"],
+            **sources,
         ),
         project=name(opts.get("name", default_name)),
         source=str(root),

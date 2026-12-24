@@ -33,3 +33,8 @@ The monitor retains combined and separate streams for new jobs. Cross-stream ord
 `project.locate` 识别项目，`preferences.effective` 为界面和 `project.build` 解析优先级。`scheduler.submit` 冻结策略，`allocate` 使用已保存的 busy。服务不会因之后编辑偏好改变已受理任务。执行端只接收解析后的运行参数，不导入终端组件。
 
 排查时对比 `config --json`、`config get --entry train.py --json`、`plan train.py --json` 的来源字段。保存失败时检查用户配置根、preferences.toml、register.lock 和文件权限，冲突时重开核对。不要删除锁或手动清空文件。执行 `python3.11 -B -m unittest discover -s tests -p test_settings.py`，再在 80×24 与 TERM=dumb 下手动改值、取消并重开。
+
+
+## Configuration path
+
+`cli.py` routes non-interactive calls to `preferences.command`. `onboarding.py` and `project_menu.py` share `terminal.py` with `tui.py`. Edit bilingual labels in `messages.py`. Work-root probes and checked creation are in `worker.py`, invoked by `cluster.py`. `profiles.py` defines fields, locates the root, validates a draft and saves a private overlay with the existing lock and atomic TOML writer. `project.resolve/build` and `preferences.effective` resolve actual values. Preview calls the normal scheduler planner with an in-memory draft. Only `cli.submit_run` can continue a quick setup. See `tests/test_onboarding.py` and the existing CLI, terminal and scheduler suites.
